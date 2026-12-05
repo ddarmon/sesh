@@ -13,6 +13,9 @@ def test_discover_all_merges_projects_and_sorts_sessions(monkeypatch) -> None:
     calls: list[tuple[str, str, object]] = []
 
     class FakeClaudeProvider:
+        def __init__(self, cache=None):
+            pass
+
         def discover_projects(self):
             yield "/repo", "repo"
 
@@ -139,6 +142,9 @@ def test_discover_all_merges_projects_and_sorts_sessions(monkeypatch) -> None:
 def test_discover_all_ignores_provider_exceptions(monkeypatch) -> None:
     """A provider raising during discovery or get_sessions doesn't crash other providers."""
     class GoodClaudeProvider:
+        def __init__(self, cache=None):
+            pass
+
         def discover_projects(self):
             yield "/repo", "repo"
 

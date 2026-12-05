@@ -139,6 +139,46 @@ class SessionCache:
             "sessions": [_session_to_dict(s) for s in sessions],
         }
 
+    def get_file_scan(self, file_path: str) -> dict | None:
+        """Return a provider's cached per-file scan if the file is unchanged.
+
+        Unlike :meth:`get_sessions`, the payload is an opaque JSON-serializable
+        dict the provider builds itself (Claude keeps what it needs to merge
+        files back into a directory's session list).
+        """
+        entry = self._cache.get(f"scan:{file_path}")
+        if not entry or entry.get("cache_version") != CACHE_VERSION:
+            return None
+        try:
+            stat = os.stat(file_path)
+        except OSError:
+            return None
+        if stat.st_mtime != entry.get("mtime") or stat.st_size != entry.get("size"):
+            return None
+        scan = entry.get("scan")
+        return scan if isinstance(scan, dict) else None
+
+    def put_file_scan(self, file_path: str, scan: dict) -> None:
+        """Cache a provider's per-file scan, keyed on the file's mtime/size."""
+        try:
+            stat = os.stat(file_path)
+        except OSError:
+            return
+        self._cache[f"scan:{file_path}"] = {
+            "cache_version": CACHE_VERSION,
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+            "scan": scan,
+        }
+
+    def prune_file_scans(self, dir_path: str, keep: set[str]) -> None:
+        """Drop per-file scans directly under *dir_path* whose file is not in *keep*."""
+        prefix = f"scan:{dir_path.rstrip('/')}/"
+        for key in [k for k in self._cache if k.startswith(prefix)]:
+            name = key[len(prefix):]
+            if "/" not in name and name not in keep:
+                del self._cache[key]
+
     def get_sessions_for_dir(self, dir_path: str) -> list[SessionMeta] | None:
         """Return cached sessions if no files in the directory have changed."""
         entry = self._cache.get(f"dir:{dir_path}")
