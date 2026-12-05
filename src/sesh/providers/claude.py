@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sesh.cache import _dict_to_session, _session_to_dict
 from sesh.models import (
     LiveProcess,
     Message,
@@ -497,6 +498,58 @@ def _claude_active_ids(files: list[Path], session_id: str) -> set[str] | None:
     )
 
 
+def _copy_candidates(sessions: dict[str, dict], roots: dict[str, str]) -> list[list[str]]:
+    """Group the unmarked sessions that share a root user record.
+
+    Only these groups are compared by :func:`_redundant_copies`; a group of one
+    cannot hide anything, so it is dropped here.
+    """
+    branched = {s["forked_from"] for s in sessions.values() if s["forked_from"]}
+    groups: dict[str, list[str]] = defaultdict(list)
+    for sid, root in roots.items():
+        if sessions[sid]["forked_from"] or sid in branched:
+            continue
+        groups[root].append(sid)
+    return [sids for sids in groups.values() if len(sids) > 1]
+
+
+def _session_files(source_dir: Path, session_id: str) -> list[Path]:
+    """Transcript files to read for one session in a project directory.
+
+    Claude Code writes a session to ``{sessionId}.jsonl``, so that file alone
+    is read when it exists: the cost follows the session's size, not the
+    directory's. A session with no file of its own (older layouts, hand-made
+    files) still gets the whole-directory scan.
+    """
+    if _is_safe_session_id(session_id):
+        own = source_dir / f"{session_id}.jsonl"
+        if own.is_file():
+            return [own]
+    return [
+        p for p in sorted(source_dir.glob("*.jsonl")) if not p.name.startswith("agent-")
+    ]
+
+
+def _may_mention(path: Path, needle: bytes) -> bool:
+    """False only when *path* certainly does not contain the bytes *needle*.
+
+    A raw byte search costs far less than JSON-decoding every line, so
+    ``delete_session`` uses it for files it has no cached scan of. An
+    unreadable file answers True and the caller parses it.
+    """
+    keep = len(needle) - 1
+    tail = b""
+    try:
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                if needle in tail + chunk:
+                    return True
+                tail = chunk[-keep:] if keep else b""
+    except OSError:
+        return True
+    return False
+
+
 def _redundant_copies(sessions: dict[str, dict], roots: dict[str, str]) -> set[str]:
     """Return ids of sessions to hide as redundant copies of another session.
 
@@ -508,19 +561,14 @@ def _redundant_copies(sessions: dict[str, dict], roots: dict[str, str]) -> set[s
     another candidate (for identical sets the newer session is kept), so a
     session with content of its own is never dropped.
     """
-    branched = {s["forked_from"] for s in sessions.values() if s["forked_from"]}
-    groups: dict[str, list[str]] = defaultdict(list)
-    for sid, root in roots.items():
-        if sessions[sid]["forked_from"] or sid in branched:
-            continue
-        groups[root].append(sid)
+    groups = _copy_candidates(sessions, roots)
 
     def rank(sid: str) -> tuple[datetime, str]:
         ts = sessions[sid]["timestamp"] or datetime.min.replace(tzinfo=timezone.utc)
         return (ts, sid)
 
     hidden: set[str] = set()
-    for sids in groups.values():
+    for sids in groups:
         for a in sids:
             uuids_a = sessions[a]["_parents"].keys()
             for b in sids:
@@ -633,6 +681,13 @@ def _extract_project_path(project_name: str, project_dir: Path) -> str:
         except OSError:
             continue
 
+    return _choose_project_path(project_name, cwd_counts, latest_cwd)
+
+
+def _choose_project_path(
+    project_name: str, cwd_counts: dict[str, int], latest_cwd: str | None
+) -> str:
+    """Pick a project path from per-cwd record counts and the most recent cwd."""
     if not cwd_counts:
         return project_name.replace("-", "/")
 
@@ -1122,10 +1177,13 @@ def _load_agent_file(
 class ClaudeProvider(SessionProvider):
     """Provider for Claude Code sessions."""
 
-    def __init__(self, base_dir: Path | None = None, host: str | None = None) -> None:
+    def __init__(self, base_dir: Path | None = None, host: str | None = None,
+                 cache=None) -> None:
         self._path_to_dir: dict[str, Path] = {}
         self._base_dir = base_dir
         self.host = host
+        # Optional SessionCache: lets discover_projects reuse per-file scans.
+        self._cache = cache if hasattr(cache, "get_file_scan") else None
 
     @property
     def _claude_dir(self) -> Path:
@@ -1164,6 +1222,10 @@ class ClaudeProvider(SessionProvider):
             cached = cached_paths.get(project_name)
             if cached and cached.get("mtime") == dir_mtime:
                 project_path = cached["path"]
+            elif self._cache is not None:
+                project_path = self._project_path_from_scans(project_name, entry)
+                cached_paths[project_name] = {"path": project_path, "mtime": dir_mtime}
+                updated = True
             else:
                 project_path = _extract_project_path(project_name, entry)
                 cached_paths[project_name] = {"path": project_path, "mtime": dir_mtime}
@@ -1187,7 +1249,11 @@ class ClaudeProvider(SessionProvider):
             if cached is not None:
                 return cached
 
-        sessions = self._parse_sessions(project_dir, project_path)
+        sessions = None
+        if cache and hasattr(cache, "get_file_scan"):
+            sessions = self._parse_sessions_per_file(project_dir, project_path, cache)
+        if sessions is None:
+            sessions = self._parse_sessions(project_dir, project_path)
 
         if cache:
             cache.put_sessions_for_dir(str(project_dir), sessions)
@@ -1203,16 +1269,13 @@ class ClaudeProvider(SessionProvider):
         source_dir = Path(session.source_path)
         tool_id_map: dict[str, str] = {}  # tool_use_id -> tool_name
 
-        # source_path points to the project directory; scan all JSONL files.
+        # source_path points to the project directory: read the session's own
+        # file, or every JSONL file when it has none (_session_files).
         # When it points straight at one file (loose/archived transcript), use
         # that file as-is — including explicitly passed ``agent-*.jsonl`` — and
         # only skip sidechain files when scanning a directory.
         if source_dir.is_dir():
-            jsonl_files = [
-                p
-                for p in sorted(source_dir.glob("*.jsonl"))
-                if not p.name.startswith("agent-")
-            ]
+            jsonl_files = _session_files(source_dir, session.id)
         else:
             jsonl_files = [source_dir]
 
@@ -1467,8 +1530,26 @@ class ClaudeProvider(SessionProvider):
         if not source_dir.is_dir():
             return
 
+        # Every file is still a candidate (a session's records are removed
+        # wherever they sit), but most hold other sessions and are skipped
+        # unread: a file whose cached scan is current (same mtime and size)
+        # lists the session ids it holds, and a file with no current scan gets a
+        # byte search for the id. Ids outside the safe allowlist could be
+        # written with JSON escapes, so those keep the full parse.
+        cache = self._cache
+        if cache is None:
+            from sesh.cache import SessionCache
+
+            cache = SessionCache()
+        needle = session.id.encode() if _is_safe_session_id(session.id) else None
         for jsonl_file in source_dir.glob("*.jsonl"):
             if jsonl_file.name.startswith("agent-"):
+                continue
+            scan = cache.get_file_scan(str(jsonl_file))
+            if scan is not None:
+                if session.id not in scan.get("ids", ()):
+                    continue
+            elif needle is not None and not _may_mention(jsonl_file, needle):
                 continue
             try:
                 kept: list[str] = []
@@ -1638,13 +1719,181 @@ class ClaudeProvider(SessionProvider):
         return None
 
     def _parse_sessions(self, project_dir: Path, project_path: str) -> list[SessionMeta]:
-        """Parse JSONL files in a project directory to extract sessions."""
+        """Parse every JSONL file in a project directory to extract sessions."""
+        sessions, first_user_msgs, _ = self._scan_transcripts(
+            sorted(project_dir.glob("*.jsonl"))
+        )
+        hidden_ids = _redundant_copies(sessions, first_user_msgs)
+
+        # Branch-sensitive fields are derived from data collected during the
+        # single scan (no per-session re-read); cumulative usage intentionally
+        # includes paid work on abandoned branches.
+        result = []
+        for sid, s in sessions.items():
+            if sid in hidden_ids:
+                continue
+            meta = self._session_meta(s, project_dir, project_path)
+            if meta is not None:
+                result.append(meta)
+
+        result.sort(key=lambda s: s.timestamp, reverse=True)
+        return result
+
+    def _scan_file(self, jsonl_file: Path, keep_uuids: bool = False) -> dict:
+        """Scan one transcript file into a cacheable, JSON-serializable dict.
+
+        ``ids`` lists every ``sessionId`` in the file. ``coupled`` marks a file
+        whose records can change another file's sessions (session-less
+        ``summary`` records, applied by ``leafUuid``); a directory holding one
+        is parsed whole. Each session carries its finished metadata (``meta``;
+        None for a session discovery skips; its ``project_path`` is blank,
+        because the directory's path is chosen from all its files) plus what
+        :func:`_redundant_copies` needs: ``root``, ``forked_from``, the raw
+        latest ``ts``, and, only when asked for, its record ``uuids``.
+        ``cwds`` / ``latest_cwd`` are the file's share of the project-path vote
+        (see :func:`_extract_project_path`).
+        """
+        cwds: dict = {"counts": {}, "latest_ts": 0.0, "latest_cwd": None}
+        sessions, roots, coupled = self._scan_transcripts([jsonl_file], cwds)
+        project_dir = jsonl_file.parent
+        records = []
+        for sid, s in sessions.items():
+            uuids = list(s["_parents"]) if keep_uuids else None
+            meta = self._session_meta(s, project_dir, "")
+            records.append({
+                "id": sid,
+                "meta": _session_to_dict(meta) if meta is not None else None,
+                "root": roots.get(sid),
+                "forked_from": s["forked_from"],
+                "ts": s["timestamp"].isoformat() if s["timestamp"] else None,
+                "uuids": uuids,
+            })
+        return {
+            "ids": list(sessions),
+            "coupled": coupled,
+            "sessions": records,
+            "cwds": cwds["counts"],
+            "latest_cwd": [cwds["latest_ts"], cwds["latest_cwd"]],
+        }
+
+    def _cached_scan(self, jsonl_file: Path, cache) -> dict:
+        """Return the file's scan, reading the file only if it changed."""
+        scan = cache.get_file_scan(str(jsonl_file))
+        if scan is None:
+            scan = self._scan_file(jsonl_file)
+            cache.put_file_scan(str(jsonl_file), scan)
+        return scan
+
+    def _project_path_from_scans(self, project_name: str, project_dir: Path) -> str:
+        """:func:`_extract_project_path` from per-file scans (same vote, same order)."""
+        counts: dict[str, int] = {}
+        latest_ts = 0.0
+        latest_cwd = None
+        for jsonl_file in project_dir.glob("*.jsonl"):
+            if jsonl_file.name.startswith("agent-"):
+                continue
+            scan = self._cached_scan(jsonl_file, self._cache)
+            for cwd, n in scan["cwds"].items():
+                counts[cwd] = counts.get(cwd, 0) + n
+            file_ts, file_cwd = scan["latest_cwd"]
+            if file_ts > latest_ts:
+                latest_ts, latest_cwd = file_ts, file_cwd
+        return _choose_project_path(project_name, counts, latest_cwd)
+
+    def _parse_sessions_per_file(
+        self, project_dir: Path, project_path: str, cache
+    ) -> list[SessionMeta] | None:
+        """Build a directory's session list from per-file scans, re-reading only
+        the files that changed.
+
+        Equivalent to :meth:`_parse_sessions` whenever no file affects another:
+        returns None (the caller then parses the whole directory) when a file is
+        ``coupled`` or a session id appears in more than one file.
+        """
+        files = [
+            f for f in sorted(project_dir.glob("*.jsonl"))
+            if not f.name.startswith("agent-")
+        ]
+        cache.prune_file_scans(str(project_dir), {f.name for f in files})
+
+        scans: dict[Path, dict] = {}
+        owner: dict[str, Path] = {}
+        for f in files:
+            scan = self._cached_scan(f, cache)
+            if scan["coupled"]:
+                return None
+            for rec in scan["sessions"]:
+                if rec["id"] in owner:
+                    return None
+                owner[rec["id"]] = f
+            scans[f] = scan
+
+        def stubs() -> tuple[dict[str, dict], dict[str, str]]:
+            sessions: dict[str, dict] = {}
+            roots: dict[str, str] = {}
+            for scan in scans.values():
+                for rec in scan["sessions"]:
+                    ts = rec["ts"]
+                    sessions[rec["id"]] = {
+                        "forked_from": rec["forked_from"],
+                        "timestamp": datetime.fromisoformat(ts) if ts else None,
+                        "_parents": dict.fromkeys(rec["uuids"] or ()),
+                    }
+                    if rec["root"]:
+                        roots[rec["id"]] = rec["root"]
+            return sessions, roots
+
+        # Record uuids are kept only for the sessions the copy check compares
+        # (those sharing a root); fetch them once for files scanned without.
+        sessions, roots = stubs()
+        missing = {
+            owner[sid]
+            for sids in _copy_candidates(sessions, roots)
+            for sid in sids
+            if not any(
+                rec["id"] == sid and rec["uuids"] is not None
+                for rec in scans[owner[sid]]["sessions"]
+            )
+        }
+        if missing:
+            for f in missing:
+                scans[f] = self._scan_file(f, keep_uuids=True)
+                cache.put_file_scan(str(f), scans[f])
+            sessions, roots = stubs()
+        hidden_ids = _redundant_copies(sessions, roots)
+
+        result = []
+        for scan in scans.values():
+            for rec in scan["sessions"]:
+                if rec["id"] in hidden_ids or rec["meta"] is None:
+                    continue
+                meta = _dict_to_session(rec["meta"])
+                # The file's location, not the cached copy, says where it is.
+                meta.project_path = project_path
+                meta.source_path = str(project_dir)
+                meta.host = self.host
+                meta.subagent_count = self.count_subagents(meta.id, project_dir)
+                result.append(meta)
+
+        result.sort(key=lambda s: s.timestamp, reverse=True)
+        return result
+
+    @staticmethod
+    def _scan_transcripts(
+        jsonl_files: list[Path],
+        cwds: dict | None = None,
+    ) -> tuple[dict[str, dict], dict[str, str], bool]:
+        """Scan transcript files once, in order.
+
+        Returns the per-session scan state, each session's root user record
+        uuid, and whether any session-less ``summary`` record was seen. When
+        *cwds* is given it is filled with the project-path vote
+        (``counts`` / ``latest_ts`` / ``latest_cwd``), counted exactly as
+        :func:`_extract_project_path` counts it.
+        """
         sessions: dict[str, dict] = {}  # session_id -> session data
         first_user_msgs: dict[str, str] = {}  # session_id -> first user msg uuid
-        summaries: dict[str, str] = {}  # leafUuid -> summary text
         pending_summaries: dict[str, str] = {}  # leafUuid -> summary (no sessionId)
-
-        jsonl_files = sorted(project_dir.glob("*.jsonl"))
 
         for jsonl_file in jsonl_files:
             if jsonl_file.name.startswith("agent-"):
@@ -1661,6 +1910,18 @@ class ClaudeProvider(SessionProvider):
                             continue
 
                         entry_type = entry.get("type", "")
+
+                        if cwds is not None and entry.get("cwd"):
+                            cwd = entry["cwd"]
+                            cwds["counts"][cwd] = cwds["counts"].get(cwd, 0) + 1
+                            if entry.get("timestamp"):
+                                try:
+                                    t = _parse_timestamp(entry["timestamp"]).timestamp()
+                                except ValueError:
+                                    t = 0.0
+                                if t > cwds["latest_ts"]:
+                                    cwds["latest_ts"] = t
+                                    cwds["latest_cwd"] = cwd
 
                         # Handle summary entries without sessionId
                         if entry_type == "summary" and entry.get("summary") and not entry.get("sessionId"):
@@ -1852,52 +2113,46 @@ class ClaudeProvider(SessionProvider):
             except OSError:
                 continue
 
-        hidden_ids = _redundant_copies(sessions, first_user_msgs)
-        result_ids = [sid for sid in sessions if sid not in hidden_ids]
+        return sessions, first_user_msgs, bool(pending_summaries)
 
-        # Build SessionMeta list. Branch-sensitive fields are derived from data
-        # collected during the single scan above (no per-session re-read);
-        # cumulative usage intentionally includes paid work on abandoned
-        # branches.
-        result = []
-        for sid in result_ids:
-            s = sessions[sid]
-            active = _collected_active_fields(s)
-            if active is not None:
-                s.update(active)
-            summary = _session_title(
-                s["custom_title"] or s["summary"] or s["ai_title"],
-                s["last_user_message"],
-                s["commands"],
-                s["has_dialogue"],
-                "New Session",
-            )
+    def _session_meta(
+        self, s: dict, project_dir: Path, project_path: str
+    ) -> SessionMeta | None:
+        """Finish one session's scan state into a SessionMeta (None = skipped)."""
+        sid = s["id"]
+        active = _collected_active_fields(s)
+        if active is not None:
+            s.update(active)
+        summary = _session_title(
+            s["custom_title"] or s["summary"] or s["ai_title"],
+            s["last_user_message"],
+            s["commands"],
+            s["has_dialogue"],
+            "New Session",
+        )
 
-            # Skip sessions that look like JSON blobs
-            if summary.startswith('{ "'):
-                continue
+        # Skip sessions that look like JSON blobs
+        if summary.startswith('{ "'):
+            return None
 
-            ts = s["timestamp"] or datetime.now(tz=timezone.utc)
+        ts = s["timestamp"] or datetime.now(tz=timezone.utc)
 
-            result.append(SessionMeta(
-                id=sid,
-                project_path=project_path,
-                provider=Provider.CLAUDE,
-                summary=summary,
-                timestamp=ts,
-                start_timestamp=s["start_timestamp"],
-                message_count=s["message_count"],
-                model=s["model"],
-                source_path=str(project_dir),
-                input_tokens=s["input_tokens"] or None,
-                output_tokens=s["output_tokens"] or None,
-                cumulative_input_tokens=s["cumulative_input_tokens"] or None,
-                host=self.host,
-                subagent_count=self.count_subagents(sid, project_dir),
-                is_empty=not s["has_dialogue"],
-                forked_from=s["forked_from"],
-                forked_at=s["forked_at"],
-            ))
-
-        result.sort(key=lambda s: s.timestamp, reverse=True)
-        return result
+        return SessionMeta(
+            id=sid,
+            project_path=project_path,
+            provider=Provider.CLAUDE,
+            summary=summary,
+            timestamp=ts,
+            start_timestamp=s["start_timestamp"],
+            message_count=s["message_count"],
+            model=s["model"],
+            source_path=str(project_dir),
+            input_tokens=s["input_tokens"] or None,
+            output_tokens=s["output_tokens"] or None,
+            cumulative_input_tokens=s["cumulative_input_tokens"] or None,
+            host=self.host,
+            subagent_count=self.count_subagents(sid, project_dir),
+            is_empty=not s["has_dialogue"],
+            forked_from=s["forked_from"],
+            forked_at=s["forked_at"],
+        )

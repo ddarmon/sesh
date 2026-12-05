@@ -60,7 +60,7 @@ def construct_provider(name: str, *, cache=None, base_dir: Path | None = None,
         kwargs["base_dir"] = base_dir
     if host is not None:
         kwargs["host"] = host
-    if name in {"codex", "pi", "gemini", "opencode", "cline", "agy"}:
+    if name in {"claude", "codex", "pi", "gemini", "opencode", "cline", "agy"}:
         kwargs["cache"] = cache
     return cls(**kwargs)
 

@@ -432,6 +432,39 @@ abandoned API work because that work was actually incurred. The metadata cache
 version must be bumped whenever these reconstruction semantics change (both
 the per-file and the per-directory cache entries Claude uses are gated on it).
 
+### Claude per-file scans
+
+Claude operations cost what the session costs, not what its project directory
+holds (one directory can reach hundreds of files and close to a gigabyte):
+
+-   **Reading** (`get_messages`, and so `messages`/`export`/`view`/the TUI):
+    `claude._session_files` reads `{sessionId}.jsonl` alone when that file
+    exists, and scans the directory only for a session with no file of its own.
+    Records of that session sitting in *other* files are therefore not read;
+    Claude Code does not write such records.
+-   **Discovery** has two cache levels in `sessions.json`. The directory entry
+    (`dir:{path}`, fingerprint of every top-level file) is the unchanged-directory
+    fast path. On a miss, `_parse_sessions_per_file` merges per-file scans
+    (`scan:{file}`, keyed on mtime/size, built by `_scan_file`) and re-reads only
+    the files that changed. A scan holds the file's session ids, each session's
+    finished metadata, what `_redundant_copies` needs (root uuid, `forkedFrom`,
+    latest timestamp, and record uuids only for sessions that share a root),
+    and the file's share of the project-path vote. Project path, source path,
+    host, and `subagent_count` are stamped at merge time, never taken from the
+    scan.
+-   **Fallback to the whole-directory parse** (`_parse_sessions`) happens when
+    files are not independent: a file holds session-less `summary` records
+    (applied to other files by `leafUuid`), or a session id appears in more
+    than one file. The merge is equivalent to the whole parse otherwise, and
+    the tests in `test_provider_claude_per_file.py` compare the two.
+-   **Project path**: when a directory's mtime changes (a file added or
+    removed), `discover_projects` recounts the `cwd` vote from the same
+    per-file scans (`_project_path_from_scans`) when the provider was built
+    with a cache, instead of re-reading every file (`_extract_project_path`).
+
+A change to what `_scan_file` stores, like a change to reconstruction
+semantics, needs a `CACHE_VERSION` bump.
+
 ### Claude Code branches
 
 `/branch` (and resume-with-fork) copies the conversation into a new file under
@@ -761,7 +794,12 @@ the session is deleted via the provider's `delete_session` method:
 -   **Claude**: removes matching `sessionId` lines from JSONL files, and
     unlinks a file left holding no other session's records (records
     without a `sessionId`, i.e. `file-history-snapshot`, do not keep a
-    file alive: they would survive as a transcript-less stub)
+    file alive: they would survive as a transcript-less stub). Every
+    top-level file in the project directory is a candidate, but other
+    sessions' files are skipped unread: a file whose cached per-file scan is
+    current lists the session ids it holds, and a file with no current scan
+    gets a raw byte search for the id before any JSON parsing (see "Claude
+    per-file scans")
 -   **Codex**: deletes the session JSONL file (and native child rollouts),
     then drops the root's and children's title entries from
     `~/.codex/session_index.jsonl` (always, not behind `--history`)
