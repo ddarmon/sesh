@@ -48,7 +48,7 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
-from sesh.models import Message, short_workflow_id
+from sesh.models import Message, hidden_label, short_workflow_id
 from sesh.transcript import TranscriptItem
 
 #: Characters of a message body shown before collapsing to a preview + marker.
@@ -278,7 +278,7 @@ def normalize_message(m: Message) -> tuple[str, str, str]:
         tool = m.tool_name or "tool"
         return "tool", f"{tool} (result){ts}", m.tool_output or ""
     if m.is_system:
-        return "hidden", f"Hidden · {m.role}{ts}", m.content or ""
+        return "hidden", f"{hidden_label(m)}{ts}", m.content or ""
     if m.role == "user":
         return "user", f"User{ts}", m.content or ""
     if m.role == "assistant":

@@ -21,6 +21,7 @@ from sesh.models import (
     SessionMeta,
     SubagentMeta,
     encode_claude_path,
+    system_prompt_message,
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
@@ -97,6 +98,26 @@ def _transcript_message(entry: dict) -> dict | None:
         return None
     msg = entry.get("message")
     return msg if isinstance(msg, dict) else None
+
+
+def _shape_system_text(entry: dict) -> str:
+    """System prompt text of an ``api-request-shape`` record.
+
+    Claude Code 2.1.301+ logs each distinct request shape once: the ``system``
+    text blocks and the tool definitions (which are not rendered).
+    """
+    shape = entry.get("shape")
+    system = shape.get("system") if isinstance(shape, dict) else None
+    if isinstance(system, str):
+        return system.strip()
+    if not isinstance(system, list):
+        return ""
+    parts = [
+        block["text"].strip()
+        for block in system
+        if isinstance(block, dict) and isinstance(block.get("text"), str)
+    ]
+    return "\n\n".join(p for p in parts if p)
 
 
 def _command_display(text: str) -> str | None:
@@ -1281,6 +1302,7 @@ class ClaudeProvider(SessionProvider):
 
         active_ids = _claude_active_ids(jsonl_files, session.id)
         pending_command: Message | None = None
+        prompts: list[Message] = []  # distinct system prompts, in file order
         for jsonl_file in jsonl_files:
             try:
                 with open(jsonl_file) as f:
@@ -1296,6 +1318,13 @@ class ClaudeProvider(SessionProvider):
                             continue
 
                         if entry.get("sessionId") != session.id:
+                            continue
+                        if entry.get("type") == "api-request-shape":
+                            text = _shape_system_text(entry)
+                            if text and (not prompts or prompts[-1].content != text):
+                                prompts.append(system_prompt_message(
+                                    text, _parse_timestamp(entry.get("timestamp"))
+                                ))
                             continue
                         if active_ids is not None and entry.get("uuid") not in active_ids:
                             continue
@@ -1316,8 +1345,12 @@ class ClaudeProvider(SessionProvider):
             except OSError:
                 continue
 
+        # The first request is logged after the prompt that caused it, so the
+        # first system prompt is placed ahead of everything rather than sorted;
+        # a later, changed prompt sorts in at the request that first used it.
+        messages.extend(prompts[1:])
         messages.sort(key=lambda m: m.timestamp or datetime.min.replace(tzinfo=timezone.utc))
-        return messages
+        return prompts[:1] + messages
 
     def _workflow_subagent_files(
         self, subagents_dir: Path

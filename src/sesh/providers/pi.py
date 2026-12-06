@@ -20,13 +20,32 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sesh.models import Message, MoveReport, Provider, SessionMeta
+from sesh.models import Message, MoveReport, Provider, SessionMeta, system_prompt_message
 from sesh.providers import SessionProvider
 from sesh.providers.claude import SYSTEM_PREFIXES, _is_system_message
 from sesh.providers.history import active_ancestor_ids
 
 PI_DIR = Path.home() / ".pi" / "agent"
 SESSIONS_DIR = PI_DIR / "sessions"
+
+
+def _system_prompt_text(msg: dict) -> str:
+    """Text of a pi ``role: "system"`` message.
+
+    pi records the prompt as named ``sections`` (preamble, rules, skills, …)
+    with an empty ``content``; they are joined in recorded order. The tool
+    definitions in ``toolsAdded`` are not part of the prompt text.
+    """
+    parts: list[str] = []
+    content = msg.get("content")
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, list):
+        parts.append(_flatten_text_content(content))
+    sections = msg.get("sections")
+    if isinstance(sections, dict):
+        parts.extend(v for v in sections.values() if isinstance(v, str))
+    return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 
 def _parse_timestamp(ts) -> datetime:
@@ -262,6 +281,8 @@ class PiProvider(SessionProvider):
         active_ids = _pi_active_ids(file_path)
         messages: list[Message] = []
         tool_id_map: dict[str, str] = {}
+        last_system: str | None = None
+        first_prompt: list[Message] = []
 
         try:
             with open(file_path) as f:
@@ -304,6 +325,19 @@ class PiProvider(SessionProvider):
                             tool_output=result_str,
                             content_type="tool_result",
                         ))
+                        continue
+
+                    if role == "system":
+                        # pi writes the prompt after the user message that
+                        # triggered the first request; the first one leads.
+                        text = _system_prompt_text(msg)
+                        if text and text != last_system:
+                            prompt = system_prompt_message(text, ts)
+                            if last_system is None:
+                                first_prompt = [prompt]
+                            else:
+                                messages.append(prompt)
+                            last_system = text
                         continue
 
                     if isinstance(raw_content, str):
@@ -383,10 +417,10 @@ class PiProvider(SessionProvider):
                                 content_type="tool_result",
                             ))
         except OSError:
-            return messages
+            return first_prompt + messages
 
         messages.sort(key=lambda m: m.timestamp or datetime.min.replace(tzinfo=timezone.utc))
-        return messages
+        return first_prompt + messages
 
     def delete_session(self, session: SessionMeta) -> None:
         """Delete a pi session by removing its JSONL file."""

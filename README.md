@@ -120,6 +120,7 @@ and live updates.
 | `N`      | Jump to the previous transcript match                       |
 | `t`      | Toggle tool call/result visibility                         |
 | `T`      | Toggle thinking/reasoning visibility                       |
+| `h`      | Toggle hidden records (system prompt, injected text)       |
 | `a`      | Toggle provider-native sub-agent thread visibility         |
 | `F`      | Toggle fullscreen message pane                             |
 | `S`      | Open Terminal-tab snapshots (macOS only)                   |
@@ -196,6 +197,7 @@ sesh messages <session-id> --summary      # user messages only
 sesh messages <session-id> --limit 10     # first 10 messages
 sesh messages <session-id> --include-tools  # include tool calls/results
 sesh messages <session-id> --full         # include tools + thinking
+sesh messages <session-id> --include-hidden  # include the system prompt + injected text
 sesh search "some query"                  # search titles + transcript text, ranked
 sesh search "some query" --titles-only    # session titles only
 sesh search "some query" --provider claude --project /path  # filter results
@@ -291,6 +293,34 @@ sub-agent are attributed to the parent session, marked `⑂` in the TUI,
 and carry an `agent_id` in `sesh search` JSON. Opening a `⑂` search hit
 while sub-agent threads are hidden auto-shows them for that session
 (status bar reads `Agents:AUTO`).
+
+### System prompts and hidden records
+
+Coding-agent CLIs send the model more than what you type: a system
+prompt, plus text they inject along the way. sesh keeps these out of the
+transcript by default and shows them as **hidden records** when you press
+`h` in the TUI or pass `--include-hidden` to `messages`, `export`,
+`view`, or `follow`. Hidden records are headed `Hidden · …` and carry
+`"hidden": true` in JSON output.
+
+Where the CLI wrote its system prompt to disk, it is the first record of
+the session, headed `Hidden · system prompt` (`"label": "system prompt"`
+in JSON), and is shown again only if its text changes mid-session:
+
+| Provider    | Source                                                    |
+| ----------- | --------------------------------------------------------- |
+| Claude Code | `api-request-shape` records (Claude Code 2.1.301+)        |
+| Codex       | `base_instructions` in the rollout header (older: `instructions`) |
+| Copilot     | `system.message` events                                   |
+| Cline       | `system_prompt` in the transcript document                |
+| pi          | the `role: "system"` message (recent pi versions)         |
+
+Sessions written before a CLI started recording its prompt show none.
+Codex's injected `developer` messages are hidden records too. Not
+covered: sub-agent threads, the tool definitions some CLIs store beside
+the prompt, and opencode, Gemini CLI, Antigravity, and Cursor, which do
+not store the prompt (Cursor is unchecked). Search never matches the
+system prompt, since nearly every session of a provider shares it.
 
 ### Session statistics
 

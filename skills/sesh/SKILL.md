@@ -85,14 +85,18 @@ omitted unless requested:
 | `--include-tools`    | adds tool calls and tool results                              | `messages`, `export`, `view`, `follow` |
 | `--include-thinking` | adds thinking/reasoning blocks                                | `messages`, `export`, `view`, `follow` |
 | `--full`             | adds tools + thinking (not hidden records)                    | `messages`, `export`, `view`, `follow` |
-| `--include-hidden`   | adds hidden records: provider-injected/system text, local commands | `messages`, `export`, `view`, `follow` |
+| `--include-hidden`   | adds hidden records: the system prompt, provider-injected/system text, local commands | `messages`, `export`, `view`, `follow` |
 | `--no-agents`        | removes sub-agent transcripts (included by default)           | `export`, `view`, `follow`             |
 
 For everything: `--full --include-hidden`. When exporting or rendering for the
 user, choose the flags to match the request ("with tool calls", "show its
 reasoning", "complete transcript"), ask if the intended content is ambiguous,
 and state in your report which content types the output includes and omits.
-Hidden records carry `"hidden": true` in JSON output.
+Hidden records carry `"hidden": true` in JSON output. With `--include-hidden`,
+a session whose CLI recorded its system prompt (Claude Code 2.1.301+, Codex,
+Copilot, Cline, pi) starts with that prompt as its first record, marked
+`"label": "system prompt"`; it can run to tens of thousands of characters, so
+skip it by label when only the injected text is wanted.
 - Query commands generally emit JSON. `export` instead emits the chosen format
   unless `-o` is supplied; `view --no-open` prints an HTML path. Do not assume all
   stdout is JSON.
