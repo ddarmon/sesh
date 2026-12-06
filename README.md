@@ -315,6 +315,15 @@ in JSON), and is shown again only if its text changes mid-session:
 | Cline       | `system_prompt` in the transcript document                |
 | pi          | the `role: "system"` message (recent pi versions)         |
 
+For Claude Code 2.1.301+, hidden records also include the messages
+Claude Code sent the model without writing them to its own transcript:
+mid-conversation system messages (the environment description, the
+skills list, nudges), shown as `Hidden · system` at the point they were
+sent, and the reminder blocks placed in front of your prompt (your
+`CLAUDE.md` contents, git status), shown as `Hidden · user` just before
+that prompt. They come from the request log Claude Code keeps in the
+session file; sesh does not rebuild whole API requests from it.
+
 Sessions written before a CLI started recording its prompt show none.
 Codex's injected `developer` messages are hidden records too. Not
 covered: sub-agent threads, the tool definitions some CLIs store beside

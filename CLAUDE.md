@@ -103,6 +103,27 @@ The app has three layers:
     JSONL paths never extracted it). opencode stores only instruction
     fragments (`instruction_blob`), Gemini and agy nothing; Cursor is
     unchecked.
+-   Claude **injected messages** are hidden records as well. Claude Code
+    2.1.301+ logs each model call as an `api-request` record (message list =
+    first `keep` messages of request `base`, then `tail`, a list of message
+    hashes) and writes an `api-request-blob` for any message the transcript
+    does not hold in the form it was sent. `providers/claude_requests.py`
+    (`RequestLog`) collects the `system`- and `user`-role blobs during the
+    same `get_messages` pass; `claude._injected_messages` turns their text
+    blocks into hidden records: mid-conversation `role: "system"` messages
+    (environment, skill listing, nudges; `Hidden · system`) at the time of the
+    request that first sent them, and the `<system-reminder>` blocks sent in
+    front of a typed prompt (`Hidden · user`) immediately before that prompt.
+    Text the transcript already renders is skipped (compared stripped, and as
+    `/name args` for a slash command). A message sent only by requests on a
+    rewound branch (every assistant record naming the request via `requestRef`
+    is off the active branch) is dropped. Assistant blobs, non-text blocks,
+    and tool definitions are not rendered, and sub-agent files carry no
+    request records. Whole requests are deliberately **not** rebuilt: a
+    rebuilt body (`params` + shape + messages + `cacheControl` markers,
+    SHA-256 of key-sorted compact JSON) matched the logged `requestDigest`
+    for only 4,098 of 12,884 requests measured on 2026-12-06, the misses
+    concentrated in sessions using a custom output style.
 -   A session is **empty** (`SessionMeta.is_empty`) when it has no prompt the
     user wrote and no real model turn (Claude's `<synthetic>` replies don't
     count) — e.g. a session where only `/model` was run. Empty sessions are
