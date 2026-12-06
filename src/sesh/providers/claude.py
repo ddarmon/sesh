@@ -25,6 +25,7 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
+from sesh.providers.claude_requests import InjectedMessage, RequestLog
 from sesh.providers.history import active_ancestor_ids
 
 CLAUDE_DIR = Path.home() / ".claude"
@@ -118,6 +119,52 @@ def _shape_system_text(entry: dict) -> str:
         if isinstance(block, dict) and isinstance(block.get("text"), str)
     ]
     return "\n\n".join(p for p in parts if p)
+
+
+def _injected_messages(
+    injected: list[InjectedMessage], messages: list[Message]
+) -> list[tuple[datetime, int, Message]]:
+    """Hidden records for text sent to the model but absent from the transcript.
+
+    Returns ``(timestamp, rank, message)`` sort keys; transcript messages rank
+    0. A block that travelled in the same request message as a prompt the
+    transcript shows takes that prompt's timestamp and ranks just before or
+    after it, as it was sent. Anything else sits at the time of the request
+    that first carried it. Text the transcript already renders is skipped
+    (compared stripped, and as ``/name args`` for a slash command, because the
+    sent copy differs from the record by trailing whitespace).
+    """
+    epoch = datetime.min.replace(tzinfo=timezone.utc)
+    shown: dict[str, list[datetime]] = {}
+    for m in messages:
+        if m.content_type == "text":
+            shown.setdefault(m.content.strip(), []).append(m.timestamp or epoch)
+
+    def rendered_at(text: str) -> list[datetime] | None:
+        stripped = text.strip()
+        return shown.get(stripped) or shown.get(_command_display(stripped) or "")
+
+    out: list[tuple[datetime, int, Message]] = []
+    for item in injected:
+        sent = _parse_timestamp(item.timestamp) if item.timestamp else None
+        anchor_at: int | None = None
+        anchor_ts = sent
+        for i, text in enumerate(item.texts):
+            earlier = [t for t in rendered_at(text) or () if sent is None or t <= sent]
+            if earlier:
+                anchor_at, anchor_ts = i, max(earlier)
+        for i, text in enumerate(item.texts):
+            if rendered_at(text):
+                continue
+            rank = 0 if anchor_at is None else (-1 if i < anchor_at else 1)
+            out.append((anchor_ts or epoch, rank, Message(
+                role=item.role,
+                content=text,
+                timestamp=anchor_ts,
+                is_system=True,
+                content_type="text",
+            )))
+    return out
 
 
 def _command_display(text: str) -> str | None:
@@ -1303,6 +1350,11 @@ class ClaudeProvider(SessionProvider):
         active_ids = _claude_active_ids(jsonl_files, session.id)
         pending_command: Message | None = None
         prompts: list[Message] = []  # distinct system prompts, in file order
+        request_log = RequestLog()
+        # Request ids named by assistant records: all of them, and those on
+        # the active branch. A request named only off-branch was rewound.
+        request_refs: set[str] = set()
+        active_refs: set[str] = set()
         for jsonl_file in jsonl_files:
             try:
                 with open(jsonl_file) as f:
@@ -1326,8 +1378,15 @@ class ClaudeProvider(SessionProvider):
                                     text, _parse_timestamp(entry.get("timestamp"))
                                 ))
                             continue
+                        if request_log.add(entry):
+                            continue
+                        request_ref = entry.get("requestRef")
+                        if isinstance(request_ref, str):
+                            request_refs.add(request_ref)
                         if active_ids is not None and entry.get("uuid") not in active_ids:
                             continue
+                        if isinstance(request_ref, str):
+                            active_refs.add(request_ref)
 
                         msg = _transcript_message(entry)
                         if msg is None:
@@ -1349,8 +1408,13 @@ class ClaudeProvider(SessionProvider):
         # first system prompt is placed ahead of everything rather than sorted;
         # a later, changed prompt sorts in at the request that first used it.
         messages.extend(prompts[1:])
-        messages.sort(key=lambda m: m.timestamp or datetime.min.replace(tzinfo=timezone.utc))
-        return prompts[:1] + messages
+        epoch = datetime.min.replace(tzinfo=timezone.utc)
+        keyed = [(m.timestamp or epoch, 0, m) for m in messages]
+        keyed.extend(_injected_messages(
+            request_log.injected(request_refs - active_refs), messages
+        ))
+        keyed.sort(key=lambda item: item[:2])
+        return prompts[:1] + [m for _, _, m in keyed]
 
     def _workflow_subagent_files(
         self, subagents_dir: Path

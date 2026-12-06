@@ -61,8 +61,8 @@ def test_claude_ignores_api_request_records(tmp_path: Path) -> None:
     """Claude Code 2.1.300+ ``api-request*`` records are not transcript.
 
     ``api-request-blob`` carries a raw request ``message`` with no uuid or
-    timestamp; it must neither render (stamped "now") nor disable rewind
-    projection by counting as an unlinked message.
+    timestamp; it must neither render as dialogue (stamped "now") nor disable
+    rewind projection by counting as an unlinked message.
     """
     path = tmp_path / "claude.jsonl"
     sid = "session"
@@ -89,16 +89,23 @@ def test_claude_ignores_api_request_records(tmp_path: Path) -> None:
     ])
 
     session = make_session(id=sid, provider=Provider.CLAUDE, source_path=str(path))
-    assert [m.content for m in claude.ClaudeProvider().get_messages(session)] == [
+    messages = claude.ClaudeProvider().get_messages(session)
+    assert [m.content for m in messages if not m.is_system] == [
         "root", "new", "new answer"
     ]
+    # Blobs surface only as hidden records (see test_provider_claude_injected).
+    assert {m.content for m in messages if m.is_system} == {
+        "# Environment dump", "blob copy of a prompt"
+    }
 
     meta = claude.ClaudeProvider()._parse_sessions(tmp_path, "/repo")[0]
     assert meta.message_count == 3
     assert meta.summary == "new"
 
     loose_meta, loose_messages = claude.load_loose_session(path)
-    assert "blob copy of a prompt" not in [m.content for m in loose_messages]
+    assert "blob copy of a prompt" not in [
+        m.content for m in loose_messages if not m.is_system
+    ]
     assert loose_meta.message_count == 5
 
     agent_scan, agent_messages = claude._parse_agent_file(path)
