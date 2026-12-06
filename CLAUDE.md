@@ -85,6 +85,24 @@ The app has three layers:
     `/name args`: it is visible when it drives a model turn (an `isMeta`
     expansion follows) and hidden when it is answered locally
     (`<local-command-stdout>` follows, e.g. `/model`).
+-   The **system prompt** a CLI recorded is a hidden record too
+    (`models.system_prompt_message`: role `system`, `label` `"system prompt"`,
+    rendered `Hidden · system prompt`, `"label"` in JSON output). It is read
+    on demand in `get_messages`, never during discovery, and leads the
+    transcript even where the CLI wrote it after the first prompt. Sources:
+    Claude `api-request-shape` records (`shape.system` blocks; 2.1.301+, main
+    thread only, since agent files carry none), Codex
+    `session_meta.base_instructions.text` (older: `instructions`; main thread
+    only), Copilot `system.message` events, Cline's top-level `system_prompt`,
+    and pi's `role: "system"` message (its `sections` joined). A prompt is
+    repeated only when its text changes. Tool definitions stored beside it
+    (Claude `shape.tools`, pi `toolsAdded`, Codex `additional_tools`) are not
+    rendered. Codex `developer` response items are hidden records (role
+    `developer`), except the first, which repeats the system prompt. Search
+    never matches the system prompt (`search._message_texts` skips it; the
+    JSONL paths never extracted it). opencode stores only instruction
+    fragments (`instruction_blob`), Gemini and agy nothing; Cursor is
+    unchecked.
 -   A session is **empty** (`SessionMeta.is_empty`) when it has no prompt the
     user wrote and no real model turn (Claude's `<synthetic>` replies don't
     count) — e.g. a session where only `/model` was run. Empty sessions are

@@ -38,7 +38,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sesh.models import Message, MoveReport, Provider, SessionMeta
+from sesh.models import Message, MoveReport, Provider, SessionMeta, system_prompt_message
 from sesh.providers import SessionProvider
 
 CLINE_DIR = Path.home() / ".cline"
@@ -350,6 +350,9 @@ class ClineProvider(SessionProvider):
             return []
 
         messages: list[Message] = []
+        system_prompt = data.get("system_prompt")
+        if isinstance(system_prompt, str) and system_prompt.strip():
+            messages.append(system_prompt_message(system_prompt))
         for entry in data.get("messages", []):
             if not isinstance(entry, dict):
                 continue

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sesh.models import Provider, SearchResult, SessionMeta
+from sesh.models import SYSTEM_PROMPT_LABEL, Provider, SearchResult, SessionMeta
 from sesh.providers.cline import resolve_data_dir as _cline_data_dir
 from sesh.providers.opencode import (
     _parse_revert,
@@ -150,10 +150,15 @@ def _probe_session(
 
 
 def _message_texts(messages) -> list[str]:
-    """Every searchable text field of provider-normalized messages."""
+    """Every searchable text field of provider-normalized messages.
+
+    The recorded system prompt is left out: it is the same in nearly every
+    session of a provider, so a hit there says nothing about the session.
+    """
     return [
         text
         for msg in messages
+        if msg.label != SYSTEM_PROMPT_LABEL
         for text in (msg.content, msg.thinking, msg.tool_input, msg.tool_output)
         if text
     ]

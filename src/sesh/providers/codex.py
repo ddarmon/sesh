@@ -10,7 +10,14 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sesh.models import Message, MoveReport, Provider, SessionMeta, SubagentMeta
+from sesh.models import (
+    Message,
+    MoveReport,
+    Provider,
+    SessionMeta,
+    SubagentMeta,
+    system_prompt_message,
+)
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
 
@@ -36,6 +43,20 @@ def _extract_text_from_content(content: list) -> str:
             if text:
                 parts.append(text)
     return "\n".join(parts)
+
+
+def _base_instructions_text(payload: dict) -> str:
+    """The system prompt recorded in a ``session_meta`` payload.
+
+    Current rollouts store ``base_instructions: {"text": …}``; older ones a
+    plain ``instructions`` string; many store neither.
+    """
+    base = payload.get("base_instructions")
+    if isinstance(base, dict):
+        base = base.get("text")
+    if not isinstance(base, str) or not base.strip():
+        base = payload.get("instructions")
+    return base.strip() if isinstance(base, str) else ""
 
 
 def _stringify_tool_value(value) -> str:
@@ -324,6 +345,8 @@ class CodexProvider(SessionProvider):
         # Its plaintext NEW_TASK handoff is the first child-owned record.
         child_started = child_agent_path is None
         call_id_map: dict[str, str] = {}  # call_id -> function name
+        system_prompt_seen = False
+        system_prompt = ""
         try:
             with open(file_path) as f:
                 for line in f:
@@ -371,6 +394,20 @@ class CodexProvider(SessionProvider):
                             del messages[cut:]
                             del completed_turn_starts[-remove:]
                         current_turn_start = None
+                        continue
+
+                    # The system prompt sits in the rollout header. A child
+                    # rollout's header is skipped with the rest of its copied
+                    # parent context.
+                    if (
+                        entry_type == "session_meta"
+                        and child_agent_path is None
+                        and not system_prompt_seen
+                    ):
+                        system_prompt_seen = True
+                        system_prompt = _base_instructions_text(payload)
+                        if system_prompt:
+                            messages.append(system_prompt_message(system_prompt, ts))
                         continue
 
                     if not child_started:
@@ -478,9 +515,25 @@ class CodexProvider(SessionProvider):
                                 timestamp=ts,
                             ))
 
-                    # Developer/system context in response_item format — skip these
-                    elif entry_type == "response_item" and payload.get("role") in ("user", "developer"):
-                        pass  # These are system instructions, not real user messages
+                    # Instructions the CLI injects for the model mid-session:
+                    # hidden records, and never the start of a turn. Codex also
+                    # sends its system prompt as the first developer message;
+                    # that copy is dropped.
+                    elif entry_type == "response_item" and payload.get("role") == "developer":
+                        content = payload.get("content", [])
+                        text = _extract_text_from_content(content) if isinstance(content, list) else str(content)
+                        if text.strip() and text.strip() != system_prompt:
+                            messages.append(Message(
+                                role="developer",
+                                content=text,
+                                timestamp=ts,
+                                is_system=True,
+                            ))
+
+                    # ``user``-role response items repeat the typed prompt (the
+                    # ``user_message`` event) or carry injected context — skip.
+                    elif entry_type == "response_item" and payload.get("role") == "user":
+                        pass
 
         except OSError:
             pass

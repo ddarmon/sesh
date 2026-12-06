@@ -10,7 +10,14 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sesh.models import LiveProcess, Message, MoveReport, Provider, SessionMeta
+from sesh.models import (
+    LiveProcess,
+    Message,
+    MoveReport,
+    Provider,
+    SessionMeta,
+    system_prompt_message,
+)
 from sesh.providers import SessionProvider
 
 COPILOT_DIR = Path.home() / ".copilot" / "session-state"
@@ -134,6 +141,9 @@ class CopilotProvider(SessionProvider):
         messages: list[Message] = []
         # Build toolCallId -> toolName map from assistant.message toolRequests
         tool_name_map: dict[str, str] = {}
+        # Copilot rewrites the same system prompt on resume; show it once and
+        # again only when it changes.
+        last_system: str | None = None
 
         try:
             with open(events_file) as f:
@@ -158,6 +168,12 @@ class CopilotProvider(SessionProvider):
                                 content=content,
                                 timestamp=ts,
                             ))
+
+                    elif etype == "system.message":
+                        content = data.get("content", "")
+                        if isinstance(content, str) and content.strip() and content != last_system:
+                            last_system = content
+                            messages.append(system_prompt_message(content, ts))
 
                     elif etype == "assistant.message":
                         # Thinking (reasoning)

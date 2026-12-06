@@ -4,17 +4,23 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sesh.models import SYSTEM_PROMPT_LABEL, filter_messages
 from sesh.providers import cline
 from tests.helpers import make_session, write_cline_session
 
 
-def _load(tmp_cline_dir: Path, messages: list[dict], **kwargs):
+def _load(
+    tmp_cline_dir: Path, messages: list[dict], *, keep_system_prompt: bool = False, **kwargs
+):
     write_cline_session(
         tmp_cline_dir, session_id="1_a", workspace_root="/p",
         messages=messages, **kwargs,
     )
     (session,) = cline.ClineProvider().get_sessions("/p")
-    return cline.ClineProvider().get_messages(session)
+    messages = cline.ClineProvider().get_messages(session)
+    if keep_system_prompt:
+        return messages
+    return [m for m in messages if m.label != SYSTEM_PROMPT_LABEL]
 
 
 def test_strip_user_input_wrapper() -> None:
@@ -170,13 +176,18 @@ def test_malformed_entries_are_skipped(tmp_cline_dir: Path) -> None:
     assert [m.content for m in messages] == ["kept"]
 
 
-def test_system_prompt_is_not_emitted(tmp_cline_dir: Path) -> None:
+def test_system_prompt_is_a_leading_hidden_record(tmp_cline_dir: Path) -> None:
     messages = _load(
         tmp_cline_dir,
         [{"id": "m1", "role": "user", "ts": 1, "content": "hi"}],
+        keep_system_prompt=True,
         system_prompt="You are Cline. Working Directory: /p",
     )
-    assert [m.content for m in messages] == ["hi"]
+    assert [(m.role, m.label, m.is_system, m.content) for m in messages] == [
+        ("system", SYSTEM_PROMPT_LABEL, True, "You are Cline. Working Directory: /p"),
+        ("user", None, False, "hi"),
+    ]
+    assert [m.content for m in filter_messages(messages)] == ["hi"]
 
 
 def test_unsupported_transcript_version_yields_nothing(tmp_cline_dir: Path) -> None:

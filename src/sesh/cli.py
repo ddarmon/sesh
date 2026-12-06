@@ -573,6 +573,8 @@ def cmd_messages(args: argparse.Namespace) -> None:
             entry["thinking"] = m.thinking
         if m.is_system:
             entry["hidden"] = True
+        if m.label:
+            entry["label"] = m.label
         out_messages.append(entry)
 
     _json_out({
@@ -1256,6 +1258,8 @@ def cmd_export(args: argparse.Namespace) -> None:
                 entry["thinking"] = m.thinking
             if m.is_system:
                 entry["hidden"] = True
+            if m.label:
+                entry["label"] = m.label
             return entry
 
         payload = {

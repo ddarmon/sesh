@@ -114,6 +114,32 @@ class Message:
     tool_output: str | None = None    # Tool result content
     thinking: str | None = None       # Extended thinking / reasoning text
     content_type: str = "text"        # "text" | "tool_use" | "tool_result" | "thinking"
+    # Display name of a hidden record when the role alone does not say what it
+    # is (``SYSTEM_PROMPT_LABEL``). Shown as ``Hidden · {label}``.
+    label: str | None = None
+
+
+SYSTEM_PROMPT_LABEL = "system prompt"
+
+
+def system_prompt_message(text: str, timestamp: datetime | None = None) -> Message:
+    """The system prompt a provider CLI recorded, as a hidden record.
+
+    Shown only with hidden records on (``h`` / ``--include-hidden``) and never
+    searched: nearly every session of a provider shares the same prompt.
+    """
+    return Message(
+        role="system",
+        content=text,
+        timestamp=timestamp,
+        is_system=True,
+        label=SYSTEM_PROMPT_LABEL,
+    )
+
+
+def hidden_label(message: Message) -> str:
+    """``Hidden · …`` heading text for a hidden record (no timestamp)."""
+    return f"Hidden · {message.label or message.role}"
 
 
 @dataclass

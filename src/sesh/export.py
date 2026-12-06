@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from importlib.resources import files
 
 from sesh import transcript
-from sesh.models import Message, SessionMeta, SubagentMeta, short_workflow_id
+from sesh.models import Message, SessionMeta, SubagentMeta, hidden_label, short_workflow_id
 
 
 def format_duration(start: datetime | None, end: datetime | None) -> str:
@@ -143,7 +143,7 @@ def _md_message_lines(m: Message, heading_offset: int = 0) -> list[str]:
         return lines
 
     if m.is_system:
-        lines.append(f"{h3} Hidden · {m.role}{ts}")
+        lines.append(f"{h3} {hidden_label(m)}{ts}")
         lines.append("")
         lines.append(m.content)
         lines.append("")
@@ -296,7 +296,7 @@ def _message_display_dict(m: Message) -> dict:
     if m.is_system:
         # Hidden records (shown only on request) render collapsed like tool
         # output so injected text never reads as part of the dialogue.
-        return {"role": "tool", "label": f"Hidden · {m.role}{ts}", "kind": "tool", "content": m.content}
+        return {"role": "tool", "label": f"{hidden_label(m)}{ts}", "kind": "tool", "content": m.content}
 
     if m.role == "user":
         return {"role": "user", "label": f"User{ts}", "kind": "text", "content": m.content}
