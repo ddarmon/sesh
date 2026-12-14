@@ -6,7 +6,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -160,6 +160,66 @@ def _rewrite_codex_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> bool
     return True
 
 
+def _user_message_text(payload: dict) -> str:
+    """Read a Codex prompt from either generation of event_msg."""
+    if payload.get("type") == "user_message":
+        text = payload.get("message")
+        return text if isinstance(text, str) else ""
+    if payload.get("type") != "item_completed":
+        return ""
+    item = payload.get("item")
+    if not isinstance(item, dict) or item.get("type") != "UserMessage":
+        return ""
+    content = item.get("content")
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        part["text"] for part in content
+        if isinstance(part, dict) and part.get("type") == "text"
+        and isinstance(part.get("text"), str) and part["text"]
+    )
+
+
+def _rollout_entries(lines: Iterable[str]) -> Iterator[tuple[dict, dict, str]]:
+    """Yield each record, its payload, and the prompt to render, if any.
+
+    A rollout can span versions. Pair matching old/new prompt events only
+    until the next reply or turn boundary. Repeated prompts in the same
+    format are separate messages.
+    """
+    previous = None
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        payload = entry.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        kind = entry.get("type")
+        text = ""
+        if kind == "event_msg":
+            event = payload.get("type")
+            if event in ("task_started", "task_complete", "turn_aborted", "thread_rolled_back"):
+                previous = None
+            text = _user_message_text(payload)
+            if text:
+                source = payload["item"] if event == "item_completed" else payload
+                client_id = source.get("client_id")
+                if previous:
+                    prev_event, prev_text, prev_id = previous
+                    distinct = prev_id and client_id and prev_id != client_id
+                    if prev_event != event and prev_text == text and not distinct:
+                        previous = None
+                        continue
+                previous = (event, text, client_id)
+        elif kind == "response_item" and payload.get("role") == "assistant":
+            previous = None
+        yield entry, payload, text
+
+
 def _active_dialogue_metadata(file_path: Path) -> tuple[int, str | None]:
     """Replay Codex turn boundaries and return active dialogue metadata.
 
@@ -196,16 +256,7 @@ def _active_dialogue_metadata(file_path: Path) -> tuple[int, str | None]:
 
     try:
         with open(file_path) as f:
-            for line in f:
-                try:
-                    entry = json.loads(line)
-                except (json.JSONDecodeError, TypeError):
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                payload = entry.get("payload")
-                if not isinstance(payload, dict):
-                    payload = {}
+            for entry, payload, prompt in _rollout_entries(f):
                 event_type = payload.get("type") if entry.get("type") == "event_msg" else None
                 if event_type == "task_started":
                     flush()
@@ -228,12 +279,8 @@ def _active_dialogue_metadata(file_path: Path) -> tuple[int, str | None]:
                 # a turn here either, or a later thread_rolled_back would cut
                 # different turns in the two replays and message_count/summary
                 # would disagree with the rendered transcript.
-                text: str | None = None
-                is_dialogue = False
-                if event_type == "user_message":
-                    text = payload.get("message", "")
-                    is_dialogue = bool(text)
-                elif entry.get("type") == "response_item" and payload.get("role") == "assistant":
+                is_dialogue = bool(prompt)
+                if entry.get("type") == "response_item" and payload.get("role") == "assistant":
                     content = payload.get("content", [])
                     rendered = (
                         _extract_text_from_content(content)
@@ -246,7 +293,7 @@ def _active_dialogue_metadata(file_path: Path) -> tuple[int, str | None]:
                 if current is None:
                     current = (0, None)
                 count, first = current
-                current = (count + 1, first or text)
+                current = (count + 1, first or prompt or None)
     except OSError:
         return 0, None
 
@@ -349,21 +396,8 @@ class CodexProvider(SessionProvider):
         system_prompt = ""
         try:
             with open(file_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(entry, dict):
-                        continue
-
+                for entry, payload, prompt in _rollout_entries(f):
                     entry_type = entry.get("type", "")
-                    payload = entry.get("payload", {})
-                    if not isinstance(payload, dict):
-                        payload = {}
                     ts = _parse_timestamp(entry.get("timestamp", ""))
                     event_type = payload.get("type") if entry_type == "event_msg" else None
 
@@ -439,20 +473,12 @@ class CodexProvider(SessionProvider):
                         if isinstance(value, int):
                             output_tokens = value
 
-                    # User messages
-                    if entry_type == "event_msg" and payload.get("type") == "user_message":
-                        text = payload.get("message", "")
-                        if text:
-                            # Dialogue outside an explicit turn opens an implicit
-                            # one (see _active_dialogue_metadata) so out-of-turn
-                            # records are attributed to a removable turn.
-                            if current_turn_start is None:
-                                current_turn_start = len(messages)
-                            messages.append(Message(
-                                role="user",
-                                content=text,
-                                timestamp=ts,
-                            ))
+                    if prompt:
+                        # Dialogue outside an explicit turn opens an implicit
+                        # one so rollback can remove it.
+                        if current_turn_start is None:
+                            current_turn_start = len(messages)
+                        messages.append(Message(role="user", content=prompt, timestamp=ts))
 
                     # Agent reasoning
                     elif entry_type == "event_msg" and payload.get("type") == "agent_reasoning":
@@ -530,8 +556,7 @@ class CodexProvider(SessionProvider):
                                 is_system=True,
                             ))
 
-                    # ``user``-role response items repeat the typed prompt (the
-                    # ``user_message`` event) or carry injected context — skip.
+                    # User response items repeat prompts or carry injected context.
                     elif entry_type == "response_item" and payload.get("role") == "user":
                         pass
 
@@ -766,10 +791,8 @@ class CodexProvider(SessionProvider):
                     model = payload.get("model", "")
                     first_ts = first_entry.get("timestamp")
 
-                    # Scan rest for last timestamp and user messages
+                    # Scan for timestamps, model, and usage. Replay dialogue below.
                     last_ts = first_ts
-                    first_user_msg = None
-                    msg_count = 0
                     last_input_tokens = None
                     last_output_tokens = None
                     cumul_input_tokens = None
@@ -793,13 +816,7 @@ class CodexProvider(SessionProvider):
                             if etype == "turn_context" and epayload.get("model"):
                                 model = epayload["model"]
 
-                            if etype == "event_msg" and epayload.get("type") == "user_message":
-                                msg_count += 1
-                                if first_user_msg is None:
-                                    first_user_msg = epayload.get("message", "")
-                            elif etype == "response_item" and epayload.get("role") == "assistant":
-                                msg_count += 1
-                            elif etype == "event_msg" and epayload.get("type") == "token_count":
+                            if etype == "event_msg" and epayload.get("type") == "token_count":
                                 info = epayload.get("info") or {}
                                 last_usage = info.get("last_token_usage") or {}
                                 if last_usage:
@@ -815,7 +832,6 @@ class CodexProvider(SessionProvider):
                     # A cheap second streaming pass replays turn boundaries;
                     # it does not invoke lazy transcript/sub-agent loading.
                     msg_count, first_active_user = _active_dialogue_metadata(file_path)
-                    first_active_user = first_active_user or first_user_msg
                     summary = "Codex Session"
                     if first_active_user:
                         summary = first_active_user[:80] + ("..." if len(first_active_user) > 80 else "")
@@ -845,34 +861,25 @@ class CodexProvider(SessionProvider):
 
                     # Re-read from start for legacy format
                     f.seek(0)
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            entry = json.loads(line)
-                            if entry.get("timestamp"):
-                                last_ts = entry["timestamp"]
+                    for entry, payload, prompt in _rollout_entries(f):
+                        if entry.get("timestamp"):
+                            last_ts = entry["timestamp"]
 
-                            # Extract cwd from environment_context XML
-                            payload = entry.get("payload") or {}
-                            content = payload.get("content", [])
-                            if isinstance(content, list):
-                                for item in content:
-                                    if isinstance(item, dict):
-                                        text = item.get("text", "") or item.get("input_text", "")
-                                        if "<cwd>" in text:
-                                            match = re.search(r"<cwd>(.*?)</cwd>", text)
-                                            if match:
-                                                cwd = match.group(1)
+                        # Extract cwd from environment_context XML
+                        content = payload.get("content", [])
+                        if isinstance(content, list):
+                            for item in content:
+                                if isinstance(item, dict):
+                                    text = item.get("text", "") or item.get("input_text", "")
+                                    if "<cwd>" in text:
+                                        match = re.search(r"<cwd>(.*?)</cwd>", text)
+                                        if match:
+                                            cwd = match.group(1)
 
-                            etype = entry.get("type", "")
-                            if etype == "event_msg" and payload.get("type") == "user_message":
-                                msg_count += 1
-                                if first_user_msg is None:
-                                    first_user_msg = payload.get("message", "")
-                        except json.JSONDecodeError:
-                            continue
+                        if prompt:
+                            msg_count += 1
+                            if first_user_msg is None:
+                                first_user_msg = prompt
 
                     if not cwd:
                         return None
