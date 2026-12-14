@@ -7,7 +7,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sesh.models import Provider, SessionMeta
+from sesh.models import Project, Provider, SessionMeta
 from sesh.paths import CACHE_DIR
 
 CACHE_FILE = CACHE_DIR / "sessions.json"
@@ -20,7 +20,8 @@ INDEX_FILE = CACHE_DIR / "index.json"
 # excludes their copied usage, and titles from ``custom-title``/``ai-title``.
 # v9 keeps Claude parallel tool calls stranded off the leaf chain when their
 # results are written out of order.
-CACHE_VERSION = 9
+# v10 rebuilds Codex titles and counts from completed UserMessage items.
+CACHE_VERSION = 10
 
 
 def _session_to_dict(s: SessionMeta) -> dict:
@@ -249,12 +250,10 @@ def save_project_paths(mapping: dict[str, dict]) -> None:
 
 
 def save_index(
-    projects: dict[str, "Project"],
+    projects: dict[str, Project],
     sessions: dict[str, list[SessionMeta]],
 ) -> None:
     """Write the index file for fast CLI reads."""
-    from sesh.models import Project  # noqa: F811
-
     now = datetime.now(tz=timezone.utc).isoformat()
 
     proj_list = []

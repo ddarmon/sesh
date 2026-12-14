@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -318,10 +317,10 @@ def test_parse_session_file_no_token_count(tmp_path: Path) -> None:
     assert data["output_tokens"] is None
 
 
-def test_delete_session_unlinks_source_file(tmp_path: Path) -> None:
+def test_delete_session_unlinks_source_file(tmp_codex_dir: Path) -> None:
     """Codex delete_session removes the entire session JSONL file."""
-    file_path = tmp_path / "session.jsonl"
-    file_path.write_text("{}\n")
+    file_path = tmp_codex_dir / "session.jsonl"
+    write_jsonl(file_path, [{}])
     session = make_session(id="s1", provider=Provider.CODEX, source_path=str(file_path))
     codex.CodexProvider().delete_session(session)
     assert not file_path.exists()

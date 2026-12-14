@@ -14,6 +14,7 @@ from pathlib import Path
 
 from sesh.models import SYSTEM_PROMPT_LABEL, Provider, SearchResult, SessionMeta
 from sesh.providers.cline import resolve_data_dir as _cline_data_dir
+from sesh.providers.codex import _user_message_text as _codex_user_message_text
 from sesh.providers.opencode import (
     _parse_revert,
     _part_is_active,
@@ -323,8 +324,7 @@ def _entry_texts(entry: dict) -> list[str]:
         # Codex response_item: payload.content (list with output_text/input_text/text).
         # ``user`` / ``developer`` / ``system`` items are model input (injected
         # instructions, AGENTS.md, environment context) that the transcript
-        # does not render; a prompt the user typed is the ``user_message``
-        # event handled below.
+        # does not render. Typed prompts come from the events below.
         pcontent = payload.get("content", [])
         if payload.get("role") in ("user", "developer", "system"):
             pcontent = []
@@ -340,8 +340,11 @@ def _entry_texts(entry: dict) -> list[str]:
                     if text:
                         candidates.append(text)
 
-        # Codex event_msg: payload.message
-        pmsg = payload.get("message", "")
+        # Codex prompts can be completed UserMessage items or legacy events.
+        if entry.get("type") == "event_msg" and ptype == "item_completed":
+            pmsg = _codex_user_message_text(payload)
+        else:
+            pmsg = payload.get("message", "")
         if isinstance(pmsg, str) and pmsg:
             candidates.append(pmsg)
 
