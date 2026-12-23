@@ -74,6 +74,14 @@ or both), and `matched_line` (a snippet; empty for a title-only match).
 - Search hits with `agent_id` are attributed to their parent session; inspect
   the child content when it is the evidence.
 
+**Panel sessions.** A `panel_id` in `sesh sessions` or `sesh search` output means
+several agents answered the same questions. `sesh messages` and `sesh export` on
+that ID return only the lead agent's transcript. For every participant's answers,
+errors and the reviewer's comparison, run `sesh-panel show PANEL_ID` (JSON, on
+the machine that ran the panel; needs sesh-panel installed). To see how one
+participant reached its answer, use its ID from `panel_members` with
+`sesh messages`.
+
 ## Content visibility flags
 
 By default `messages`, `export`, `view`, and `follow` emit **only ordinary user
