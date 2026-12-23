@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 
@@ -155,3 +156,7 @@ def delete_panel(group, found, remove):
             copy.unlink(missing_ok=True)
         conversation.unlink()
         manifest.unlink()
+        # Prompts, project copies and anything participants made there.
+        work = root / "work" / key
+        if work.is_dir() and not work.is_symlink():
+            shutil.rmtree(work)

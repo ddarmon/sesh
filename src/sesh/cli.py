@@ -1071,8 +1071,98 @@ def _resolve_session_matches(
     return matches
 
 
+def _delete_panel(args, session, index: dict, providers_map: dict) -> None:
+    """Delete every session of the panel ``session`` belongs to, and the panel."""
+    from sesh.cache import _dict_to_session
+    from sesh.panels import delete_panel, deletion_plan
+    from sesh.viewcache import remove_view
+
+    def plan(current: dict):
+        return deletion_plan(
+            session, {"": [_dict_to_session(s) for s in current["sessions"]]}
+        )
+
+    with_history = getattr(args, "history", False)
+    try:
+        group, found = plan(index)
+    except ValueError as exc:
+        print(f"Panel not deleted: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    missing = sorted(set(group["members"]) - found.keys())
+    info = {
+        "panel_id": group["id"],
+        "sessions": [
+            {
+                "session_id": item.id,
+                "provider": name,
+                "project_path": item.project_path,
+                "summary": item.summary,
+            }
+            for name, item in found.items()
+        ],
+        "skipped": missing,
+    }
+    pairs = [(providers_map[item.provider], item) for item in found.values()]
+
+    if args.dry_run:
+        out = {"would_delete_panel": info, "dry_run": True}
+        if with_history:
+            out["history"] = {
+                item.provider.value: _delete_history(provider, item, dry_run=True)
+                for provider, item in pairs
+            }
+        _json_out(out)
+        return
+
+    listing = "".join(f"  {name + ':':<10} {item.id}\n" for name, item in found.items())
+    if missing:
+        listing += f"  Not indexed, will be skipped: {', '.join(missing)}\n"
+    _confirm_destructive(
+        f"This session is part of a panel. About to delete the whole panel:\n"
+        f"  Summary:   {session.summary}\n"
+        + listing
+        + "  Also deletes the saved answers and the panel's work folders.\n"
+        + ("  Prompt history will also be removed.\n" if with_history else "")
+        + "Use --session-only to delete just the one session.\n"
+        "Delete the panel and these sessions?",
+        force=args.force,
+    )
+    if not with_history:
+        with_history = _prompt_for_history(pairs, force=args.force)
+
+    removed: list[str] = []
+    history: dict = {}
+
+    def remove(item) -> None:
+        provider = providers_map[item.provider]
+        provider.delete_session(item)
+        removed.append(item.provider.value)
+        remove_view(item.id)
+        if with_history:
+            history[item.provider.value] = _delete_history(
+                provider, item, dry_run=False
+            )
+
+    try:
+        # The panel may have gained a member while the prompt was open.
+        if plan(index) != (group, found):
+            raise ValueError("Panel changed. Run the command again")
+        delete_panel(group, found, remove)
+    except Exception as exc:
+        done = ", ".join(removed) or "none"
+        print(f"Delete stopped: {exc}. Sessions deleted: {done}", file=sys.stderr)
+        raise SystemExit(1)
+
+    out = {"deleted_panel": info}
+    if with_history:
+        out["history"] = history
+    _json_out(out)
+    if any("history_error" in report for report in history.values()):
+        raise SystemExit(1)
+
+
 def cmd_delete(args: argparse.Namespace) -> None:
-    """Delete a single session by ID, or the most recent one with ``last``."""
+    """Delete a session (or its whole panel) by ID, or the latest with ``last``."""
     _refuse_in_aggregation(args, "delete")
     index = _refresh_index(args)
 
@@ -1131,6 +1221,13 @@ def cmd_delete(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         raise SystemExit(1)
+
+    if not getattr(args, "session_only", False):
+        from sesh.panels import memberships
+
+        if (session.host, session.provider.value, session.id) in memberships():
+            _delete_panel(args, session, index, providers_map)
+            return
 
     if not args.dry_run:
         _confirm_destructive(
@@ -1929,8 +2026,16 @@ def main() -> None:
             "with the literal 'last'. With --provider, 'last' is scoped to that "
             "provider. Shows a confirmation prompt in interactive terminals. "
             "Non-interactive invocations (piped stdin) are refused unless "
-            "--force is passed. Use --dry-run to preview without deleting."
+            "--force is passed. Use --dry-run to preview without deleting. "
+            "If the session belongs to a sesh-panel panel, the whole panel is "
+            "deleted: every member session, the saved answers and the work "
+            "folders. Use --session-only to delete just the one session."
         ),
+    )
+    p_delete.add_argument(
+        "--session-only",
+        action="store_true",
+        help="Delete just this session even if it belongs to a panel",
     )
     p_delete.add_argument(
         "session_id",

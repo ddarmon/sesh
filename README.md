@@ -204,6 +204,7 @@ sesh search "some query" --provider claude --project /path  # filter results
 sesh search "some query" --since 2026-06-01 --limit 10      # newest 10 since a date
 sesh bookmarks                            # list bookmarked sessions
 sesh delete <session-id>                  # delete a single session by ID
+sesh delete <session-id> --session-only   # keep the rest of its panel (default: delete the whole panel)
 sesh delete last                          # delete the most recently active session
 sesh delete last --provider pi            # delete the most recent pi session
 sesh delete <session-id> --history        # also remove its prompt-history entries

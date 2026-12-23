@@ -2648,7 +2648,7 @@ class SeshApp(App):
         missing = set(group["members"]) - found.keys()
         if missing:
             lines.append("Unindexed, skipped: " + ", ".join(sorted(missing)))
-        lines.append("Includes native child sessions and saved panel answers. Cannot be undone.")
+        lines.append("Includes native child sessions, saved panel answers and panel work folders. Cannot be undone.")
         screen = ConfirmDeleteScreen(session.summary, history_option=True, panel="\n".join(lines))
 
         def confirmed(ok):
