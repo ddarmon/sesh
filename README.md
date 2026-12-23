@@ -720,3 +720,32 @@ src/sesh/
   snapshots/         # Terminal.app snapshot core and backend
 skills/sesh/         # agent skill for driving the CLI (not packaged)
 ```
+
+## Optional panel grouping
+
+When sesh-panel records several native sessions for one discussion, sesh
+shows a single row labeled with the participant count. Press `P` to open
+the local comparison, `o` to resume the displayed participant, or `g` to
+show each session. Provider and project text filters in the tree show the
+matching originals. On a local grouped row, press `d` to confirm deletion of
+the listed sessions, their provider-managed children, saved panel conversation
+and membership files. Unindexed members are identified and skipped. Close
+native clients first. A running panel blocks deletion. Provider deletion is
+sequential and cannot be rolled back. A failure leaves earlier deletions in
+effect. Prompt history cleanup is a separate checkbox. The cross-machine
+view remains read-only. Press `g` before deleting just one member.
+
+Press `g` before searching to see individual hits.
+
+`sesh sessions` and `sesh search` return `panel_id`, `panel_members`, and
+`panel_matches` for grouped rows. Pass `--ungrouped` for the original rows.
+The sessions list uses the lead where available and the latest matching
+timestamp. Search retains the top matching excerpt. Counts, exports,
+bookmarks, token statistics and direct ID lookup continue to use native records.
+
+Membership files live in `~/.local/share/sesh-panel/groups/` or
+`$SESH_PANEL_HOME/groups/`. Each version 1 JSON file is named for its
+panel ID and contains `version`, `id`, `lead` (a provider name), and `members`
+(a mapping of provider names to session IDs). Aggregation reads each
+mirrored home's default directory or `.pi/agent/sesh-panel-groups/`.
+Only the membership files are needed to group mirrored sessions.

@@ -238,8 +238,9 @@ class ConfirmDeleteScreen(ModalScreen[bool]):
     }
     """
 
-    def __init__(self, summary: str, history_option: bool = False) -> None:
+    def __init__(self, summary: str, history_option: bool = False, *, panel: str = "") -> None:
         super().__init__()
+        self.panel = panel
         self.summary = summary
         # With ``history_option`` the dialog shows an "also delete prompt
         # history" checkbox; callers read ``include_history`` after a confirm.
@@ -249,8 +250,10 @@ class ConfirmDeleteScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
-            yield Label("Delete this session?")
-            yield Label(f"[dim]{self.summary[:60]}[/dim]")
+            yield Label("Delete panel and listed local sessions?" if self.panel else "Delete this session?")
+            yield Label(Text(self.summary[:60], style="dim"))
+            if self.panel:
+                yield Label(Text(self.panel))
             if self.history_option:
                 yield Checkbox(
                     "Also delete prompt history", value=False, id="confirm-history"
@@ -426,6 +429,9 @@ class HelpScreen(ModalScreen[None]):
                 "Session Actions",
                 [
                     ("o", "Open / resume session"),
+                    ("P", "Open local panel in sesh-panel"),
+                    ("g", "Toggle grouped panel rows"),
+                    ("d", "Delete selected local session or panel"),
                     ("v", "Open session in browser"),
                     ("L", "Toggle live browser view"),
                     ("b", "Toggle bookmark"),
@@ -920,6 +926,8 @@ class SeshApp(App):
 
     BINDINGS = [
         Binding("q", "quit", "Quit"),
+        Binding("g", "toggle_panels", "Group panels"),
+        Binding("P", "open_panel", "Panel", key_display="P"),
         Binding("slash", "focus_search", "Search", key_display="/"),
         Binding("escape", "clear_search", "Clear", show=False),
         Binding("f", "cycle_filter", "Filter"),
@@ -951,6 +959,8 @@ class SeshApp(App):
     def __init__(self, aggregation_root: Path | None = None) -> None:
         super().__init__()
         self.projects: dict[str, Project] = {}
+        self._group_panels = True
+        self._panel_badges = {}
         self.sessions: dict[str, list[SessionMeta]] = {}
         self.current_filter: Provider | None = None
         self.filter_cycle = [None, Provider.CLAUDE, Provider.CODEX, Provider.CURSOR, Provider.COPILOT, Provider.PI, Provider.GEMINI, Provider.OPENCODE, Provider.CLINE, Provider.AGY]
@@ -1172,6 +1182,9 @@ class SeshApp(App):
         summary = session.summary[:50]
         model = f" [{_short_model_name(session.model)}]" if session.model else ""
         agents = f" ⑂{session.subagent_count}" if session.subagent_count else ""
+        members = self._panel_badges.get((session.host, session.provider.value, session.id))
+        if members:
+            summary = f"Panel ×{members} · {summary}"
         if session.forked_from:
             agents += " ⎇"
         if session.is_empty:
@@ -1181,6 +1194,38 @@ class SeshApp(App):
             proj_name = proj.display_name if proj else session.project_path.rsplit("/", 1)[-1]
             return f"{star}{ts}  {count}{dur}{tok_str}{proj_name} — {summary}{model}{agents}"
         return f"{star}{ts}  {count}{dur}{tok_str}{summary}{model}{agents}"
+
+    def action_open_panel(self) -> None:
+        from sesh.panels import memberships
+        session = self._selected_session()
+        if not session:
+            return
+        if session.host is not None:
+            self._set_status(f"Open the panel on its source host ({session.host})")
+            return
+        group = memberships().get((None, session.provider.value, session.id))
+        if not group:
+            self._set_status("This session has no panel")
+            return
+        binary = shutil.which("sesh-panel")
+        if not binary:
+            self._set_status("sesh-panel is not installed")
+            return
+        with self.suspend():
+            subprocess.run([binary, "open", "--", group["id"]])
+
+    def action_toggle_panels(self) -> None:
+        self._group_panels = not self._group_panels
+        self._populate_tree(self.query_one("#search-input", Input).value,
+                            provider_filter=self.current_filter)
+        self._set_status("Panel grouping " + ("on" if self._group_panels else "off"))
+
+    def _panel_rows(self, filter_text, provider_filter):
+        from sesh.panels import memberships, tree_rows
+        groups = memberships(self._aggregation_root) if (
+            self._group_panels and not filter_text and not provider_filter) else {}
+        visible, self._panel_badges = tree_rows(self.sessions, groups)
+        return visible
 
     def _populate_tree(self, filter_text: str = "", provider_filter: Provider | None = None) -> None:
         """Populate tree with projects and sessions."""
@@ -1195,11 +1240,12 @@ class SeshApp(App):
         """Flat timeline view: all sessions sorted by date, no project grouping."""
         tree = self.query_one("#session-tree", SessionTree)
         tree.clear()
+        visible = self._panel_rows(filter_text, provider_filter)
 
         filter_lower = filter_text.lower()
         all_sessions: list[SessionMeta] = []
 
-        for proj_path, sessions in self.sessions.items():
+        for proj_path, sessions in visible.items():
             proj = self.projects.get(proj_path)
             for s in sessions:
                 if provider_filter and s.provider != provider_filter:
@@ -1244,6 +1290,7 @@ class SeshApp(App):
         """Project-grouped view: sessions nested under projects."""
         tree = self.query_one("#session-tree", SessionTree)
         tree.clear()
+        visible = self._panel_rows(filter_text, provider_filter)
 
         filter_lower = filter_text.lower()
 
@@ -1259,7 +1306,7 @@ class SeshApp(App):
         # Bookmarks section
         if self._bookmarks:
             bookmarked = []
-            for proj_path, sessions in self.sessions.items():
+            for proj_path, sessions in visible.items():
                 for s in sessions:
                     if (s.provider.value, s.id) not in self._bookmarks:
                         continue
@@ -1283,7 +1330,7 @@ class SeshApp(App):
                     child.data = s
 
         for proj in sorted_projects:
-            sessions = self.sessions.get(self._proj_key(proj.host, proj.path), [])
+            sessions = visible.get(self._proj_key(proj.host, proj.path), [])
 
             if provider_filter:
                 sessions = [s for s in sessions if s.provider == provider_filter]
@@ -1932,6 +1979,20 @@ class SeshApp(App):
         tree = self.query_one("#session-tree", SessionTree)
         tree.clear()
 
+        if self._group_panels:
+            from sesh.panels import memberships
+            groups = memberships(self._aggregation_root)
+            seen = set()
+            hits = []
+            for hit in results:
+                group = groups.get((hit.host, hit.provider.value, hit.session_id))
+                if group:
+                    key = hit.host, group["id"]
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                hits.append(hit)
+            results = hits
         node = tree.root.add(f"Search: '{query}' ({len(results)} matches)", expand=True)
         badge_map = {Provider.CLAUDE: "C", Provider.CODEX: "X", Provider.CURSOR: "U", Provider.COPILOT: "P", Provider.PI: "π", Provider.GEMINI: "G", Provider.OPENCODE: "O", Provider.CLINE: "L", Provider.AGY: "A"}
         for r in results[:100]:
@@ -2562,6 +2623,9 @@ class SeshApp(App):
         node = tree.cursor_node
         if node is not None and isinstance(node.data, SessionMeta):
             session = node.data
+            if (session.host, session.provider.value, session.id) in self._panel_badges:
+                self._confirm_panel_delete(session)
+                return
             screen = ConfirmDeleteScreen(session.summary, history_option=True)
             self.push_screen(
                 screen,
@@ -2572,7 +2636,57 @@ class SeshApp(App):
                 ),
             )
 
+    def _confirm_panel_delete(self, session: SessionMeta) -> None:
+        from sesh.panels import deletion_plan, delete_panel
+
+        try:
+            group, found = deletion_plan(session, self.sessions)
+        except ValueError as exc:
+            self._set_status(str(exc))
+            return
+        lines = [f"{name}  {item.id[:18]}" for name, item in found.items()]
+        missing = set(group["members"]) - found.keys()
+        if missing:
+            lines.append("Unindexed, skipped: " + ", ".join(sorted(missing)))
+        lines.append("Includes native child sessions and saved panel answers. Cannot be undone.")
+        screen = ConfirmDeleteScreen(session.summary, history_option=True, panel="\n".join(lines))
+
+        def confirmed(ok):
+            if not ok:
+                return
+            removed = []
+            notes = []
+
+            def remove(item):
+                note = self._remove_session(item, screen.include_history)
+                removed.append(item.provider.value)
+                if note:
+                    notes.append(item.provider.value + note)
+
+            try:
+                if self._aggregation_root is not None or deletion_plan(session, self.sessions) != (group, found):
+                    raise ValueError("Panel changed. Refresh before deleting")
+                delete_panel(group, found, remove)
+                status = f"Deleted panel and {len(removed)} sessions"
+                if missing:
+                    status += ". Skipped " + ", ".join(sorted(missing))
+            except Exception as exc:
+                status = f"Stopped after {len(removed)} deletions. {exc}"
+            self._refresh_after_delete()
+            self._set_status(" ".join([status, *notes]))
+
+        self.push_screen(screen, confirmed)
+
     def _delete_session(self, session: SessionMeta, include_history: bool = False) -> None:
+        try:
+            history_note = self._remove_session(session, include_history)
+        except Exception:
+            self._set_status("Error deleting session")
+            return
+        self._refresh_after_delete()
+        self._set_status(f"Session deleted{history_note}")
+
+    def _remove_session(self, session: SessionMeta, include_history: bool) -> str:
         """Delete a session via its provider and refresh the tree."""
         from sesh.providers.agy import AgyProvider
         from sesh.providers.claude import ClaudeProvider
@@ -2598,14 +2712,9 @@ class SeshApp(App):
 
         provider_cls = providers_map.get(session.provider)
         if provider_cls is None:
-            return
-
+            raise ValueError("Unsupported provider")
         provider = provider_cls()
-        try:
-            provider.delete_session(session)
-        except Exception:
-            self._set_status("Error deleting session")
-            return
+        provider.delete_session(session)
 
         history_note = ""
         if include_history:
@@ -2652,10 +2761,11 @@ class SeshApp(App):
                 proj.providers = {s.provider for s in remaining}
                 proj.latest_activity = max(s.timestamp for s in remaining)
 
+        return history_note
+
+    def _refresh_after_delete(self) -> None:
         search_text = self.query_one("#search-input", Input).value
         self._populate_tree(filter_text=search_text, provider_filter=self.current_filter)
-
-        self._set_status(f"Session deleted{history_note}")
 
 
 def tui_main(aggregation_root: Path | None = None) -> None:

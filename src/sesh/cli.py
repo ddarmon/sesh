@@ -301,6 +301,10 @@ def cmd_sessions(args: argparse.Namespace) -> None:
         marked = load_bookmarks()
         sessions = [s for s in sessions if (s["provider"], s["id"]) in marked]
 
+    if not getattr(args, "ungrouped", False):
+        from sesh.panels import collapse, memberships
+        sessions = collapse(sessions, memberships(_aggregation_root(args)))
+
     limit = getattr(args, "limit", None)
     if limit is not None:
         sessions = sorted(sessions, key=_timestamp_sort_key, reverse=True)
@@ -310,6 +314,7 @@ def cmd_sessions(args: argparse.Namespace) -> None:
     out = []
     for s in sessions:
         out.append({
+            **{k: v for k, v in s.items() if k.startswith("panel_")},
             "id": s["id"],
             "project_path": s["project_path"],
             "provider": s["provider"],
@@ -658,6 +663,10 @@ def cmd_search(args: argparse.Namespace) -> None:
             "host": r.host,
             "agent_id": r.agent_id,
         })
+
+    if not getattr(args, "ungrouped", False):
+        from sesh.panels import collapse, memberships
+        out = collapse(out, memberships(_aggregation_root(args)), ranked=True)
 
     limit = getattr(args, "limit", None)
     if limit is not None:
@@ -1656,6 +1665,8 @@ def main() -> None:
             "and --limit to narrow results."
         ),
     )
+    p_sessions.add_argument("--ungrouped", action="store_true",
+                         help="Show every native panel member separately")
     p_sessions.add_argument(
         "--project",
         metavar="PATH",
@@ -1807,6 +1818,8 @@ def main() -> None:
             "no prior 'sesh refresh' is needed."
         ),
     )
+    p_search.add_argument("--ungrouped", action="store_true",
+                         help="Show every native panel member separately")
     p_search.add_argument(
         "query",
         help="The search term or regex pattern",
