@@ -1959,15 +1959,24 @@ class SeshApp(App):
 
     def _fulltext_search(self, query: str) -> None:
         """Search titles and transcript text in a thread; results are ranked."""
-        from sesh.search import search_sessions
+        from sesh.search import SearchError, search_sessions
         cwd_lookup = self._build_cwd_lookup()
         sessions = [s for sess_list in self.sessions.values() for s in sess_list]
-        results = search_sessions(
-            query,
-            sessions,
-            aggregation_root=self._aggregation_root,
-            cwd_lookup=cwd_lookup,
-        )
+        try:
+            results = search_sessions(
+                query,
+                sessions,
+                aggregation_root=self._aggregation_root,
+                cwd_lookup=cwd_lookup,
+            )
+        except SearchError as exc:
+            self.call_from_thread(
+                self.notify,
+                f"Only titles were searched. {exc}",
+                severity="error",
+                markup=False,
+            )
+            results = search_sessions(query, sessions, titles_only=True)
 
         if results:
             self.call_from_thread(self._show_search_results, results, query)

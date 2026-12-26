@@ -484,6 +484,11 @@ sesh search "authentication" --limit 10
 sesh messages <session-id> --limit 20
 ```
 
+If transcripts could not be searched (ripgrep is missing, rejects the
+pattern, or runs out of time), `search` and `clean` print the reason and
+exit with status 1. An empty list means nothing matched. Put `--` before a
+query that starts with a dash.
+
 **"Summarize what I did in a specific project"**
 
 Filter sessions by project, then read through them:

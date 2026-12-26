@@ -40,6 +40,7 @@ CLINE_SESSIONS = _cline_data_dir() / "sessions"
 AGY_DATA = Path.home() / ".gemini" / "antigravity-cli"
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_RG_TIMEOUT_SECONDS = 15
 _RG_REGEX_META = re.compile(r'[\\.*+?{}()\[\]|^$]')
 
 
@@ -522,6 +523,43 @@ def _decode_cursor_projects_path(encoded: str, *, validate_locally: bool = True)
     return encoded
 
 
+class SearchError(RuntimeError):
+    """Transcripts could not be searched, which is not the same as no match."""
+
+
+def _rg(rg: str, query: str, glob: str, paths: list[str], *options: str) -> list[str]:
+    """Search *paths* and return ripgrep's JSON lines.
+
+    Raises SearchError if the search did not finish. A single unreadable file
+    (say, one deleted meanwhile) does not count: ripgrep skips it and carries on.
+    """
+    cmd = [
+        rg, "--json", "-i", "-m", "1", *options,
+        *(("-F",) if _is_literal(query) else ()),
+        "--glob", glob,
+        # -e and --, or a leading dash would make either one an option, and
+        # ``--pre`` runs a program on every file.
+        "-e", query, "--", *paths,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=_RG_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise SearchError(
+            f"ripgrep took longer than {_RG_TIMEOUT_SECONDS} seconds"
+        ) from None
+    except (OSError, ValueError) as exc:
+        raise SearchError(f"could not run ripgrep: {exc}") from None
+    lines = proc.stdout.splitlines()
+    # 0 is a match and 1 is none. After 2, only a completed search has a summary.
+    if proc.returncode not in (0, 1) and not (
+        proc.returncode == 2 and lines and '"type":"summary"' in lines[-1]
+    ):
+        raise SearchError(proc.stderr.strip() or f"ripgrep exit {proc.returncode}")
+    return lines
+
+
 def _search_cursor_transcripts(
     rg: str,
     query: str,
@@ -532,25 +570,12 @@ def _search_cursor_transcripts(
     if not cursor_projects.is_dir():
         return []
 
-    cmd = [
-        rg, "--json", "-i", "-m", "1",
-        *(("-F",) if _is_literal(query) else ()),
-        "--glob", "*.txt",
-        query,
-        str(cursor_projects),
-    ]
-
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=15,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return []
+    lines = _rg(rg, query, "*.txt", [str(cursor_projects)])
 
     results: list[SearchResult] = []
     seen: set[str] = set()
 
-    for line in proc.stdout.splitlines():
+    for line in lines:
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
@@ -617,20 +642,7 @@ def _search_gemini(
         resolve_chats_project_path,
     )
 
-    cmd = [
-        rg, "--json", "-i", "-m", "1",
-        *(("-F",) if _is_literal(query) else ()),
-        "--glob", "session-*.json",
-        query,
-        str(gemini_tmp),
-    ]
-
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=15,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return []
+    lines = _rg(rg, query, "session-*.json", [str(gemini_tmp)])
 
     matcher = _Matcher(query)
     provider = GeminiProvider()
@@ -639,7 +651,7 @@ def _search_gemini(
     project_path_cache: dict[str, str] = {}
     gemini_dir = gemini_tmp.parent
 
-    for line in proc.stdout.splitlines():
+    for line in lines:
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
@@ -716,25 +728,12 @@ def _search_cline(
     matcher = _Matcher(query)
     provider = ClineProvider()
 
-    cmd = [
-        rg, "--json", "-i", "-m", "1",
-        *(("-F",) if _is_literal(query) else ()),
-        "--glob", "*.messages.json",
-        query,
-        str(cline_sessions),
-    ]
-
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=15,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return []
+    lines = _rg(rg, query, "*.messages.json", [str(cline_sessions)])
 
     results: list[SearchResult] = []
     seen: set[str] = set()
 
-    for line in proc.stdout.splitlines():
+    for line in lines:
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
@@ -824,22 +823,12 @@ def _search_agy(
     from sesh.providers.agy import AgyProvider, read_transcript, records_to_messages
 
     matcher = _Matcher(query)
-    cmd = [
-        # --hidden: the transcripts sit under the dot-directory
-        # ``.system_generated``, which ripgrep skips by default.
-        rg, "--json", "-i", "-m", "1", "--hidden", "--no-ignore",
-        *(("-F",) if _is_literal(query) else ()),
-        "--glob", "**/.system_generated/logs/transcript_full.jsonl",
-        query,
-        str(brain),
-    ]
-
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=15,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return []
+    # --hidden: the transcripts sit under the dot-directory
+    # ``.system_generated``, which ripgrep skips by default.
+    lines = _rg(
+        rg, query, "**/.system_generated/logs/transcript_full.jsonl", [str(brain)],
+        "--hidden", "--no-ignore",
+    )
 
     # The data dir is ``{home}/.gemini/antigravity-cli``; pointing the
     # provider at that home keeps it on the same tree ripgrep just searched.
@@ -847,7 +836,7 @@ def _search_agy(
     results: list[SearchResult] = []
     seen: set[str] = set()
 
-    for line in proc.stdout.splitlines():
+    for line in lines:
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
@@ -1069,24 +1058,13 @@ def _search_opencode_storage(
     if not storage.is_dir():
         return []
 
-    cmd = [
-        rg, "--json", "-i", "-m", "1",
-        *(("-F",) if _is_literal(query) else ()),
-        "--glob", "*.json",
-        query,
-        str(storage),
-    ]
-
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-    except (subprocess.TimeoutExpired, OSError):
-        return []
+    lines = _rg(rg, query, "*.json", [str(storage)])
 
     results: list[SearchResult] = []
     seen: set[str] = set()
     matcher = _Matcher(query)
 
-    for line in proc.stdout.splitlines():
+    for line in lines:
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
@@ -1397,215 +1375,198 @@ def _search_one_host(
     codex_root_path_cache: dict[str, str] = {}
 
     if search_paths:
-        cmd = [
-            rg, "--json", "-i", "-m", "1",
-            *(("-F",) if _is_literal(query) else ()),
-            "--glob", "*.jsonl",
-            query,
-            *search_paths,
-        ]
+        lines = _rg(rg, query, "*.jsonl", search_paths)
 
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            proc = None
+        for line in lines:
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
 
-        if proc is not None:
-            for line in proc.stdout.splitlines():
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            if data.get("type") != "match":
+                continue
 
-                if data.get("type") != "match":
-                    continue
+            match_data = data.get("data", {})
+            file_path = match_data.get("path", {}).get("text", "")
+            matched_text = match_data.get("lines", {}).get("text", "").strip()
 
-                match_data = data.get("data", {})
-                file_path = match_data.get("path", {}).get("text", "")
-                matched_text = match_data.get("lines", {}).get("text", "").strip()
+            if not file_path or not matched_text:
+                continue
 
-                if not file_path or not matched_text:
-                    continue
-
-                # The reported line is only the FIRST raw match in the file.
-                # Keep the hit only if the query appears in that record's
-                # message text; otherwise look further down the same file for
-                # a record where it does, and drop the file if there is none.
-                entry: dict = {}
-                try:
-                    parsed = json.loads(matched_text)
-                    if isinstance(parsed, dict):
-                        entry = parsed
-                except json.JSONDecodeError:
-                    pass
-                content_text = matcher.best(_entry_texts(entry)) if entry else ""
-                if not content_text and matcher.verified:
-                    found = _first_text_match(
-                        file_path, matcher,
-                        after_line=match_data.get("line_number") or 0,
-                    )
-                    if found is None:
-                        continue
-                    entry, content_text = found
-
-                # Determine provider from path
-                if "/.claude/" in file_path:
-                    provider = Provider.CLAUDE
-                elif "/.codex/" in file_path:
-                    provider = Provider.CODEX
-                elif "/.copilot/" in file_path:
-                    provider = Provider.COPILOT
-                elif "/.pi/" in file_path:
-                    provider = Provider.PI
-                else:
-                    provider = Provider.CLAUDE
-
-                # Codex child linkage lives only in the first-line session_meta,
-                # not necessarily in the matched record.  Always classify the
-                # matched file from that authoritative header: older indexes
-                # contain child rollout ids and cannot reliably identify roots.
-                codex_agent_id: str | None = None
-                codex_is_child = False
-                codex_filename_id = (
-                    _extract_codex_session_id(file_path)
-                    if provider == Provider.CODEX else ""
+            # The reported line is only the FIRST raw match in the file.
+            # Keep the hit only if the query appears in that record's
+            # message text; otherwise look further down the same file for
+            # a record where it does, and drop the file if there is none.
+            entry: dict = {}
+            try:
+                parsed = json.loads(matched_text)
+                if isinstance(parsed, dict):
+                    entry = parsed
+            except json.JSONDecodeError:
+                pass
+            content_text = matcher.best(_entry_texts(entry)) if entry else ""
+            if not content_text and matcher.verified:
+                found = _first_text_match(
+                    file_path, matcher,
+                    after_line=match_data.get("line_number") or 0,
                 )
-                if provider == Provider.CODEX:
-                    header = _read_codex_session_header(file_path)
-                    codex_header_cache[file_path] = header
-                    codex_is_child = _is_codex_subagent_header(header)
-                    if codex_is_child:
-                        codex_agent_id = str(
-                            header.get("id") or codex_filename_id or ""
-                        ) or None
+                if found is None:
+                    continue
+                entry, content_text = found
 
-                # Try to extract sessionId from the matched JSONL line
-                session_id = ""
+            # Determine provider from path
+            if "/.claude/" in file_path:
+                provider = Provider.CLAUDE
+            elif "/.codex/" in file_path:
+                provider = Provider.CODEX
+            elif "/.copilot/" in file_path:
+                provider = Provider.COPILOT
+            elif "/.pi/" in file_path:
+                provider = Provider.PI
+            else:
+                provider = Provider.CLAUDE
+
+            # Codex child linkage lives only in the first-line session_meta,
+            # not necessarily in the matched record.  Always classify the
+            # matched file from that authoritative header: older indexes
+            # contain child rollout ids and cannot reliably identify roots.
+            codex_agent_id: str | None = None
+            codex_is_child = False
+            codex_filename_id = (
+                _extract_codex_session_id(file_path)
+                if provider == Provider.CODEX else ""
+            )
+            if provider == Provider.CODEX:
+                header = _read_codex_session_header(file_path)
+                codex_header_cache[file_path] = header
+                codex_is_child = _is_codex_subagent_header(header)
+                if codex_is_child:
+                    codex_agent_id = str(
+                        header.get("id") or codex_filename_id or ""
+                    ) or None
+
+            # Try to extract sessionId from the matched JSONL line
+            session_id = ""
+            try:
+                session_id = entry.get("sessionId", "") or ""
+                if not session_id:
+                    payload_id = entry.get("payload", {}).get("id", "")
+                    # Only use payload.id from session_meta entries (not message IDs)
+                    if payload_id and entry.get("type") == "session_meta":
+                        session_id = payload_id
+            except AttributeError:
+                pass
+
+            # Codex child hits belong to the root session, not the child
+            # rollout id. Ordinary rollouts still fall back to the filename.
+            if provider == Provider.CODEX:
+                header = codex_header_cache.get(file_path, {})
+                if codex_is_child:
+                    session_id = _codex_root_id_from_header(header) or session_id
+                else:
+                    session_id = str(
+                        header.get("id") or session_id or codex_filename_id
+                    )
+
+            # For Copilot, session ID is the directory name (UUID)
+            if not session_id and provider == Provider.COPILOT:
+                session_id = Path(file_path).parent.name
+
+            # For pi, the session header is the only line carrying the
+            # session id; fall back to the trailing UUID in the filename.
+            if not session_id and provider == Provider.PI:
+                if entry.get("type") == "session" and entry.get("id"):
+                    session_id = entry["id"]
+                else:
+                    session_id = _extract_codex_session_id(file_path)
+
+            # Claude sub-agent transcripts (agent-*.jsonl): the record's
+            # sessionId is the PARENT session — attribute the hit there and
+            # tag agent_id so downstream knows it's a "phantom" sub-agent
+            # match. Prefer the record's own agentId; fall back to filename.
+            agent_id: str | None = codex_agent_id
+            if provider == Provider.CLAUDE and _is_claude_agent_file(file_path):
+                aid = ((entry.get("agentId") or "") if entry else "")
+                agent_id = (aid or _agent_id_from_filename(file_path)) or None
+                # A leading fork-context-ref record carries no sessionId
+                # but a parentSessionId; and older forks none at all, so
+                # derive the parent id from the current-layout directory.
+                if not session_id and entry:
+                    session_id = entry.get("parentSessionId", "") or ""
+                if not session_id:
+                    session_id = _agent_parent_session_from_path(Path(file_path))
+
+            # Deduplicate by session — skip cwd lookup and content
+            # extraction for matches we've already seen.
+            dedup_key = f"{session_id}:{file_path}" if session_id else file_path
+            if dedup_key in seen_sessions:
+                continue
+            seen_sessions.add(dedup_key)
+
+            # Extract project_path (cwd) for session resume.
+            # Fallback chain: entry field → index → file cache → file I/O
+            project_path = ""
+            if entry:
+                project_path = entry.get("cwd", "") or ""
+                if not project_path:
+                    project_path = entry.get("payload", {}).get("cwd", "") or ""
+
+            if not project_path and cwd_lookup and session_id:
+                project_path = cwd_lookup.get((session_id, provider.value), "")
+
+            if not project_path and file_path in file_cwd_cache:
+                project_path = file_cwd_cache[file_path]
+
+            if not project_path and provider == Provider.CODEX:
+                project_path = codex_header_cache.get(file_path, {}).get("cwd", "") or ""
+                if project_path:
+                    file_cwd_cache[file_path] = project_path
+
+            if not project_path and provider == Provider.PI:
                 try:
-                    session_id = entry.get("sessionId", "") or ""
-                    if not session_id:
-                        payload_id = entry.get("payload", {}).get("id", "")
-                        # Only use payload.id from session_meta entries (not message IDs)
-                        if payload_id and entry.get("type") == "session_meta":
-                            session_id = payload_id
-                except AttributeError:
+                    with open(file_path) as f:
+                        for raw in f:
+                            stripped = raw.strip()
+                            if not stripped:
+                                continue
+                            first = json.loads(stripped)
+                            project_path = first.get("cwd", "") or ""
+                            break
+                    if project_path:
+                        file_cwd_cache[file_path] = project_path
+                except (OSError, json.JSONDecodeError, AttributeError):
                     pass
 
-                # Codex child hits belong to the root session, not the child
-                # rollout id. Ordinary rollouts still fall back to the filename.
-                if provider == Provider.CODEX:
-                    header = codex_header_cache.get(file_path, {})
-                    if codex_is_child:
-                        session_id = _codex_root_id_from_header(header) or session_id
-                    else:
-                        session_id = str(
-                            header.get("id") or session_id or codex_filename_id
-                        )
+            if not project_path and provider == Provider.COPILOT:
+                from sesh.providers.copilot import _parse_workspace_yaml
+                yaml_path = Path(file_path).parent / "workspace.yaml"
+                meta = _parse_workspace_yaml(yaml_path)
+                project_path = meta.get("cwd", "")
+                if project_path:
+                    file_cwd_cache[file_path] = project_path
 
-                # For Copilot, session ID is the directory name (UUID)
-                if not session_id and provider == Provider.COPILOT:
-                    session_id = Path(file_path).parent.name
+            # Display window around the match in the message text. Only an
+            # unverifiable regex (see _Matcher) reaches here without one.
+            display_text = matcher.snippet(content_text) or matched_text[:200]
 
-                # For pi, the session header is the only line carrying the
-                # session id; fall back to the trailing UUID in the filename.
-                if not session_id and provider == Provider.PI:
-                    if entry.get("type") == "session" and entry.get("id"):
-                        session_id = entry["id"]
-                    else:
-                        session_id = _extract_codex_session_id(file_path)
+            root_file_path = None
+            if provider == Provider.CODEX and codex_agent_id and session_id:
+                if session_id not in codex_root_path_cache:
+                    codex_root_path_cache[session_id] = _find_codex_root_rollout(
+                        roots.codex_sessions, session_id
+                    ) or ""
+                root_file_path = codex_root_path_cache[session_id] or None
 
-                # Claude sub-agent transcripts (agent-*.jsonl): the record's
-                # sessionId is the PARENT session — attribute the hit there and
-                # tag agent_id so downstream knows it's a "phantom" sub-agent
-                # match. Prefer the record's own agentId; fall back to filename.
-                agent_id: str | None = codex_agent_id
-                if provider == Provider.CLAUDE and _is_claude_agent_file(file_path):
-                    aid = ((entry.get("agentId") or "") if entry else "")
-                    agent_id = (aid or _agent_id_from_filename(file_path)) or None
-                    # A leading fork-context-ref record carries no sessionId
-                    # but a parentSessionId; and older forks none at all, so
-                    # derive the parent id from the current-layout directory.
-                    if not session_id and entry:
-                        session_id = entry.get("parentSessionId", "") or ""
-                    if not session_id:
-                        session_id = _agent_parent_session_from_path(Path(file_path))
-
-                # Deduplicate by session — skip cwd lookup and content
-                # extraction for matches we've already seen.
-                dedup_key = f"{session_id}:{file_path}" if session_id else file_path
-                if dedup_key in seen_sessions:
-                    continue
-                seen_sessions.add(dedup_key)
-
-                # Extract project_path (cwd) for session resume.
-                # Fallback chain: entry field → index → file cache → file I/O
-                project_path = ""
-                if entry:
-                    project_path = entry.get("cwd", "") or ""
-                    if not project_path:
-                        project_path = entry.get("payload", {}).get("cwd", "") or ""
-
-                if not project_path and cwd_lookup and session_id:
-                    project_path = cwd_lookup.get((session_id, provider.value), "")
-
-                if not project_path and file_path in file_cwd_cache:
-                    project_path = file_cwd_cache[file_path]
-
-                if not project_path and provider == Provider.CODEX:
-                    project_path = codex_header_cache.get(file_path, {}).get("cwd", "") or ""
-                    if project_path:
-                        file_cwd_cache[file_path] = project_path
-
-                if not project_path and provider == Provider.PI:
-                    try:
-                        with open(file_path) as f:
-                            for raw in f:
-                                stripped = raw.strip()
-                                if not stripped:
-                                    continue
-                                first = json.loads(stripped)
-                                project_path = first.get("cwd", "") or ""
-                                break
-                        if project_path:
-                            file_cwd_cache[file_path] = project_path
-                    except (OSError, json.JSONDecodeError, AttributeError):
-                        pass
-
-                if not project_path and provider == Provider.COPILOT:
-                    from sesh.providers.copilot import _parse_workspace_yaml
-                    yaml_path = Path(file_path).parent / "workspace.yaml"
-                    meta = _parse_workspace_yaml(yaml_path)
-                    project_path = meta.get("cwd", "")
-                    if project_path:
-                        file_cwd_cache[file_path] = project_path
-
-                # Display window around the match in the message text. Only an
-                # unverifiable regex (see _Matcher) reaches here without one.
-                display_text = matcher.snippet(content_text) or matched_text[:200]
-
-                root_file_path = None
-                if provider == Provider.CODEX and codex_agent_id and session_id:
-                    if session_id not in codex_root_path_cache:
-                        codex_root_path_cache[session_id] = _find_codex_root_rollout(
-                            roots.codex_sessions, session_id
-                        ) or ""
-                    root_file_path = codex_root_path_cache[session_id] or None
-
-                results.append(SearchResult(
-                    session_id=session_id,
-                    project_path=project_path,
-                    provider=provider,
-                    matched_line=display_text,
-                    file_path=file_path,
-                    host=roots.host,
-                    agent_id=agent_id,
-                    root_file_path=root_file_path,
-                ))
+            results.append(SearchResult(
+                session_id=session_id,
+                project_path=project_path,
+                provider=provider,
+                matched_line=display_text,
+                file_path=file_path,
+                host=roots.host,
+                agent_id=agent_id,
+                root_file_path=root_file_path,
+            ))
 
     # Cursor search: transcripts (.txt) and store.db files
     cursor_seen: set[str] = set()
@@ -1657,10 +1618,12 @@ def ripgrep_search(
     *cwd_lookup*, when provided, maps ``(session_id, provider_value)`` to
     ``project_path``.  It is consulted before falling back to file I/O for
     cwd resolution.
+
+    Raises SearchError if any part of the search failed.
     """
     rg = shutil.which("rg")
     if not rg:
-        return []
+        raise SearchError("ripgrep (rg) is not on PATH")
 
     if aggregation_root is None:
         roots_list = [_local_roots()]
