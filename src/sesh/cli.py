@@ -610,7 +610,7 @@ def _build_cwd_lookup() -> dict[tuple[str, str], str] | None:
 def cmd_search(args: argparse.Namespace) -> None:
     """Search session titles and transcript text; ranked JSON results."""
     from sesh.cache import _dict_to_session
-    from sesh.search import search_sessions
+    from sesh.search import SearchError, search_sessions
 
     # Discover fresh (incremental) so titles and timestamps are current and a
     # just-created session is searchable without a manual ``sesh refresh``.
@@ -622,13 +622,21 @@ def cmd_search(args: argparse.Namespace) -> None:
         if s.id and s.project_path
     }
 
-    results = search_sessions(
-        args.query,
-        sessions,
-        aggregation_root=_aggregation_root(args),
-        cwd_lookup=cwd_lookup or None,
-        titles_only=getattr(args, "titles_only", False),
-    )
+    try:
+        results = search_sessions(
+            args.query,
+            sessions,
+            aggregation_root=_aggregation_root(args),
+            cwd_lookup=cwd_lookup or None,
+            titles_only=getattr(args, "titles_only", False),
+        )
+    except SearchError as exc:
+        print(
+            f"search: {exc}\nTranscripts were not searched. "
+            "--titles-only searches titles without ripgrep.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
 
     provider_filter = getattr(args, "provider", None)
     project_filter = getattr(args, "project", None)
@@ -844,11 +852,15 @@ def cmd_clean(args: argparse.Namespace) -> None:
         raise SystemExit(2)
 
     from sesh.models import Provider, SessionMeta
-    from sesh.search import ripgrep_search
+    from sesh.search import SearchError, ripgrep_search
 
     with_history = getattr(args, "history", False)
 
-    results = ripgrep_search(args.query, cwd_lookup=_build_cwd_lookup())
+    try:
+        results = ripgrep_search(args.query, cwd_lookup=_build_cwd_lookup())
+    except SearchError as exc:
+        print(f"clean: {exc}\nNothing was deleted.", file=sys.stderr)
+        raise SystemExit(1) from None
 
     if not results:
         _json_out({"deleted": [], "total": 0, "dry_run": args.dry_run})

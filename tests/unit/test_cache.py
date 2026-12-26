@@ -322,3 +322,25 @@ def test_project_paths_roundtrip(tmp_cache_dir) -> None:
 def test_project_paths_missing(tmp_cache_dir) -> None:
     """Missing project paths file returns an empty dict."""
     assert cache.load_project_paths() == {}
+
+
+def test_index_is_replaced_whole(tmp_cache_dir, monkeypatch) -> None:
+    """A reader during a write, or after a failed one, still gets the last index."""
+    cache.save_index({}, {"/p": [make_session(id="first")]})
+    during = []
+    real = cache.json.dump
+
+    def dump(data, file, **kwargs):
+        real(data, file, **kwargs)
+        file.flush()
+        during.append(cache.load_index()["sessions"][0]["id"])
+        if len(during) == 2:
+            raise OSError("disk full")
+
+    monkeypatch.setattr(cache.json, "dump", dump)
+    cache.save_index({}, {"/p": [make_session(id="second")]})
+    assert cache.load_index()["sessions"][0]["id"] == "second"
+    cache.save_index({}, {"/p": [make_session(id="third")]})
+    assert cache.load_index()["sessions"][0]["id"] == "second"
+    assert during == ["first", "second"]
+    assert [p.name for p in cache.INDEX_FILE.parent.glob("index*")] == ["index.json"]

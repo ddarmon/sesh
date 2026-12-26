@@ -56,6 +56,8 @@ or both), and `matched_line` (a snippet; empty for a title-only match).
 - Matching is case-insensitive and literal unless the query contains regex
   metacharacters, in which case it is a regex: `'\bWiz\b'` matches the word
   but not "wizard". Escape metacharacters to search for them literally.
+- Put `--` before a query that starts with a dash: `sesh search -- '--resume'`.
+- Exit status 1 means the search failed, not that nothing matched.
 - Only text the transcript shows is searched: messages, tool calls and results,
   and thinking. Session ids, paths in record metadata, and encoded payloads do
   not match, so there is no need to filter the output for noise.

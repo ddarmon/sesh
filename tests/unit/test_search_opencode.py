@@ -150,7 +150,7 @@ def test_search_opencode_storage_resolves_session_from_part_file(
     part_file = data_dir / "storage" / "part" / "msg_1" / "prt_1.json"
     stdout = _rg_match(str(part_file), '"text": "a special needle in storage",')
     monkeypatch.setattr(
-        search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout)
+        search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0)
     )
 
     results = search._search_opencode_storage("rg", "needle", data_dir, None)
@@ -194,7 +194,7 @@ def test_search_opencode_storage_skips_reverted_match_then_finds_active_one(
         _rg_match(str(active), '"text": "active needle",'),
     ])
     monkeypatch.setattr(
-        search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout)
+        search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0)
     )
 
     results = search._search_opencode_storage("rg", "needle", data_dir, None)
@@ -252,7 +252,7 @@ def test_search_one_host_dedups_db_and_storage(
     part_file = data_dir / "storage" / "part" / "msg_1" / "prt_1.json"
     stdout = _rg_match(str(part_file), '"text": "shared needle",')
     monkeypatch.setattr(
-        search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout)
+        search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0)
     )
     monkeypatch.setattr(search.shutil, "which", lambda _: "rg")
 
