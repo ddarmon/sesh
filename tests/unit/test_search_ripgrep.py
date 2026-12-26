@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from sesh import search
 from sesh.models import Provider, SearchResult
 from tests.helpers import create_store_db, write_jsonl
@@ -35,7 +37,7 @@ def test_search_cursor_transcripts_parses_and_dedups(
             _rg_match(str(file2), "second needle line"),
         ]
     )
-    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout))
+    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0))
     monkeypatch.setattr(
         search,
         "_decode_cursor_projects_path",
@@ -127,7 +129,7 @@ def test_ripgrep_search_parses_jsonl_and_merges_cursor_results(
     )
 
     monkeypatch.setattr(search.shutil, "which", lambda _: "rg")
-    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout))
+    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0))
     monkeypatch.setattr(
         search,
         "_search_cursor_transcripts",
@@ -214,10 +216,11 @@ def test_ripgrep_search_cursor_only_regression(tmp_search_dirs, monkeypatch) -> 
     assert results[0].session_id == "cursor-1"
 
 
-def test_ripgrep_search_returns_empty_when_rg_missing(monkeypatch) -> None:
-    """When rg is not on PATH, ripgrep_search returns an empty list."""
+def test_ripgrep_search_reports_missing_rg(monkeypatch) -> None:
+    """No rg means nothing was searched, which must not look like no match."""
     monkeypatch.setattr(search.shutil, "which", lambda _: None)
-    assert search.ripgrep_search("needle") == []
+    with pytest.raises(search.SearchError, match="not on PATH"):
+        search.ripgrep_search("needle")
 
 
 def test_early_dedup_skips_cwd_lookup_for_duplicates(
@@ -241,7 +244,7 @@ def test_early_dedup_skips_cwd_lookup_for_duplicates(
         _rg_match(str(claude_file), line2),
     ])
     monkeypatch.setattr(search.shutil, "which", lambda _: "rg")
-    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout))
+    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0))
     monkeypatch.setattr(
         search, "_search_cursor_transcripts", lambda *a, **k: [],
     )
@@ -279,7 +282,7 @@ def test_cwd_lookup_uses_header_id_after_single_header_read(
 
     monkeypatch.setattr("builtins.open", tracking_open)
     monkeypatch.setattr(search.shutil, "which", lambda _: "rg")
-    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout))
+    monkeypatch.setattr(search.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout, returncode=0))
     monkeypatch.setattr(search, "_search_cursor_transcripts", lambda *a, **k: [])
     monkeypatch.setattr(search, "_search_cursor_stores", lambda *a, **k: [])
 

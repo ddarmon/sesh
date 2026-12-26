@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +24,21 @@ INDEX_FILE = CACHE_DIR / "index.json"
 # results are written out of order.
 # v10 rebuilds Codex titles and counts from completed UserMessage items.
 CACHE_VERSION = 10
+
+
+@contextmanager
+def _replacing(path: Path):
+    """Write *path* whole: another sesh reading it sees the old file or the new one."""
+    tmp = tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False
+    )
+    try:
+        with tmp:
+            yield tmp
+        os.replace(tmp.name, path)
+    except BaseException:
+        os.unlink(tmp.name)
+        raise
 
 
 def _session_to_dict(s: SessionMeta) -> dict:
@@ -102,7 +119,7 @@ class SessionCache:
     def save(self) -> None:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         try:
-            with open(CACHE_FILE, "w") as f:
+            with _replacing(CACHE_FILE) as f:
                 json.dump(self._cache, f)
         except OSError:
             pass
@@ -243,7 +260,7 @@ def save_project_paths(mapping: dict[str, dict]) -> None:
     """Save the project path mapping to disk."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        with open(PROJECT_PATHS_FILE, "w") as f:
+        with _replacing(PROJECT_PATHS_FILE) as f:
             json.dump(mapping, f)
     except OSError:
         pass
@@ -280,7 +297,7 @@ def save_index(
 
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        with open(INDEX_FILE, "w") as f:
+        with _replacing(INDEX_FILE) as f:
             json.dump(data, f, indent=2)
     except OSError:
         pass
