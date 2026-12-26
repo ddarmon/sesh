@@ -800,3 +800,26 @@ async def test_fulltext_search_rows_are_ranked_and_titled(app, monkeypatch):
     assert resolved is sessions[1]
     # A hit discovery does not know still yields a loadable session.
     assert sesh_app._session_for_search_result(_hit("unknown")).id == "unknown"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_failed_fulltext_search_falls_back_to_titles(app, monkeypatch):
+    from sesh import search
+    from tests.helpers import make_session
+
+    sesh_app, _pilot = app
+    sesh_app.sessions = {"/tmp/project": [make_session(id="titled", summary="Wiz cards")]}
+
+    def _fail(q, **_kw):
+        raise search.SearchError("rg said [no]")
+
+    notes = []
+    monkeypatch.setattr(search, "ripgrep_search", _fail)
+    monkeypatch.setattr(sesh_app, "notify", lambda text, **kw: notes.append(text))
+    monkeypatch.setattr(sesh_app, "call_from_thread", lambda fn, *a, **kw: fn(*a, **kw))
+    sesh_app._fulltext_search("wiz")
+
+    leaves = list(sesh_app.query_one("#session-tree").root.children[0].children)
+    assert [leaf.data.session_id for leaf in leaves] == ["titled"]
+    assert notes == ["Only titles were searched. rg said [no]"]
