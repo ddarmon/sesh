@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -925,3 +926,76 @@ def test_ripgrep_search_opencode_storage_ignores_ids(tmp_search_dirs) -> None:
     hits = [r for r in search.ripgrep_search("plain words")
             if r.provider is Provider.OPENCODE]
     assert [r.session_id for r in hits] == ["ses_needleid"]
+
+
+def _one_file_per_search(dirs) -> dict[str, Path]:
+    """A file that each of the six ripgrep passes would open."""
+    files = {
+        "jsonl": dirs["claude_projects"] / "-p" / "a.jsonl",
+        "cursor": dirs["cursor_projects"] / "p" / "agent-transcripts" / "a.txt",
+        "gemini": dirs["gemini_tmp"] / "h" / "chats" / "session-a.json",
+        "opencode": dirs["opencode_data"] / "storage" / "part" / "a.json",
+        "cline": dirs["cline_sessions"] / "a" / "a.messages.json",
+        "agy": dirs["agy_data"] / "brain" / "a" / ".system_generated" / "logs"
+        / "transcript_full.jsonl",
+    }
+    for file in files.values():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("{}\n")
+    return files
+
+
+def test_query_is_never_a_ripgrep_option(tmp_search_dirs, tmp_path, monkeypatch) -> None:
+    """``--pre`` would run a program on every transcript."""
+    _require_rg()
+    files = _one_file_per_search(tmp_search_dirs)
+    write_jsonl(files["jsonl"], [{
+        "sessionId": "claude-1", "cwd": "/p",
+        "message": {"role": "user", "content": "see --pre=/bin/sh and -v"},
+    }])
+    marker = tmp_path / "marker"
+    program = tmp_path / "program"
+    program.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    program.chmod(0o755)
+
+    # The program does run when it is an option, or this test proves nothing.
+    subprocess.run(["rg", f"--pre={program}", "x", str(files["jsonl"])], capture_output=True)
+    assert marker.exists()
+    marker.unlink()
+
+    globs = []
+    real = search._rg
+    monkeypatch.setattr(search, "_rg", lambda *a: globs.append(a[2]) or real(*a))
+    search.ripgrep_search(f"--pre={program}")
+    assert len(set(globs)) == len(files), "a pass was not exercised"
+    assert not marker.exists()
+    for query in ("--pre=/bin/sh", "-v", "--"):
+        assert [r.session_id for r in search.ripgrep_search(query)] == ["claude-1"], query
+
+
+def test_failed_search_is_reported(tmp_search_dirs, tmp_path, monkeypatch) -> None:
+    _require_rg()
+    _one_file_per_search(tmp_search_dirs)
+    with pytest.raises(search.SearchError, match="regex parse error"):
+        search.ripgrep_search("open(")
+
+    slow = tmp_path / "rg"
+    slow.write_text("#!/bin/sh\nexec sleep 5\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(search.shutil, "which", lambda _: str(slow))
+    monkeypatch.setattr(search, "_RG_TIMEOUT_SECONDS", 0.2)
+    with pytest.raises(search.SearchError, match="longer than"):
+        search.ripgrep_search("needle")
+
+
+def test_unreadable_file_does_not_fail_the_search(tmp_search_dirs) -> None:
+    _require_rg()
+    folder = tmp_search_dirs["claude_projects"] / "-p"
+    write_jsonl(folder / "a.jsonl", [{
+        "sessionId": "claude-1", "cwd": "/p",
+        "message": {"role": "user", "content": "needle"},
+    }])
+    blocked = folder / "b.jsonl"
+    blocked.write_text("needle\n")
+    blocked.chmod(0)
+    assert [r.session_id for r in search.ripgrep_search("needle")] == ["claude-1"]
