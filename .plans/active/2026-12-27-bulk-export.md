@@ -26,7 +26,9 @@ one process the same archive takes 14 seconds.
   line fails the batch before any output. Repeats are answered once.
 - **Errors:** a session that cannot be read gets an `error` field; the rest
   continue and the exit status stays 0. A failed sub-agent load is
-  `subagents_error`, and the session's own messages are still there.
+  `subagents_error`, and the session's own messages are still there. Message
+  loaders skip files they cannot read, so they report it through
+  `sesh.read_errors`, which only batch export listens to.
 - **Copies:** a session stored in several files gets a line for each. The same
   file reached through a symlink counts once.
 - **Compatibility:** each line has `"format": 1`. Raise it only when a field
@@ -43,6 +45,9 @@ one process the same archive takes 14 seconds.
 - 2026-12-27, David: pi-pulse drops its one-at-a-time CLI path. It will need
   the first release with `--batch`. With an older sesh it runs without session
   history and records the gap.
+
+- 2026-12-27, independent review: unreadable sessions came back as empty ones
+  (fixed as above); error lines now identify the copy; lines carry `summary`.
 
 ## Rollout order
 

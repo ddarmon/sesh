@@ -19,6 +19,7 @@ from sesh.models import (
     system_prompt_message,
 )
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 
 COPILOT_DIR = Path.home() / ".copilot" / "session-state"
 
@@ -136,6 +137,7 @@ class CopilotProvider(SessionProvider):
             events_file = source
 
         if not events_file.is_file():
+            note("events.jsonl does not exist")
             return []
 
         messages: list[Message] = []
@@ -230,8 +232,8 @@ class CopilotProvider(SessionProvider):
 
                     # Skip: tool.execution_start, session.*, assistant.turn_*
 
-        except OSError:
-            pass
+        except OSError as exc:
+            note(exc)
 
         return messages
 

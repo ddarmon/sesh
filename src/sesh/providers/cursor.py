@@ -16,6 +16,7 @@ from pathlib import Path
 
 from sesh.models import Message, MoveReport, Provider, SessionMeta, encode_cursor_path, workspace_uri
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 
 CURSOR_CHATS_DIR = Path.home() / ".cursor" / "chats"
 CURSOR_PROJECTS_DIR = Path.home() / ".cursor" / "projects"
@@ -508,12 +509,12 @@ class CursorProvider(SessionProvider):
                                     ))
                     except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
                         continue
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as exc:
+                note(exc)
 
             conn.close()
-        except (sqlite3.Error, OSError):
-            pass
+        except (sqlite3.Error, OSError) as exc:
+            note(exc)
 
         return messages
 
@@ -555,8 +556,8 @@ class CursorProvider(SessionProvider):
                     lines.append(line)
 
             _flush()
-        except OSError:
-            pass
+        except OSError as exc:
+            note(exc)
 
         return messages
 

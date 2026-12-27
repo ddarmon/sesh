@@ -119,6 +119,7 @@ def test_one_bad_session_does_not_stop_the_rest(store, monkeypatch, capsys):
     assert out[5]["host"] == "z" and "messages" not in out[0]
     assert errors[3] is None and out[3]["subagents_error"] == "OSError: broken agent"
     assert errors[4] is None and len(out[4]["messages"]) == 2
+    assert out[0]["project_path"] == "/p" and out[0]["summary"] == "s"  # which copy failed
 
 
 def test_content_flags_apply_to_subagents_too(store, monkeypatch, capsys):
@@ -196,6 +197,31 @@ def test_reader_that_stops_early_gets_no_traceback(tmp_path):
     process.stdout.close()
     assert first["error"] == "session not found"
     assert process.wait(20) == 1 and process.stderr.read() == b""
+
+
+def test_line_format(store, monkeypatch, capsys):
+    """Other programs read these fields: see BATCH_FORMAT before changing them."""
+    line = run(monkeypatch, capsys, [dict(provider="codex", id="a", host="x")],
+               "--full", "--include-hidden")[0]
+    assert set(line) == {"format", "provider", "id", "host", "project_path", "summary",
+                         "model", "timestamp", "messages", "subagents"}
+    assert set(line["subagents"][0]) == {
+        "agent_id", "description", "agent_type", "workflow_id", "is_fork", "tool_use_id",
+        "message_count", "output_tokens", "messages"}
+    basic = {"role", "content", "content_type", "timestamp", "tool_name"}
+    assert [set(m) - basic for m in line["messages"]] == [
+        {"hidden"}, set(), {"hidden"}, {"thinking"}, {"tool_input", "tool_output"},
+        {"tool_output"}, set()]
+    assert all(basic <= set(m) for m in line["messages"])
+
+
+def test_input_that_is_not_text(store, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\xff\n"), encoding="utf-8"))
+    monkeypatch.setattr(sys, "argv", ["sesh", "export", "--batch"])
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    captured = capsys.readouterr()
+    assert stop.value.code == 1 and captured.out == "" and "not valid text" in captured.err
 
 
 def test_tool_calls_filter_leaves_other_kinds_alone():

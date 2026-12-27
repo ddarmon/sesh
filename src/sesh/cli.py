@@ -1428,6 +1428,7 @@ BATCH_FORMAT = 1
 
 
 def _message_dict(m) -> dict:
+    # Also part of the --batch line format: see BATCH_FORMAT before changing it.
     entry = {
         "role": m.role,
         "content": m.content,
@@ -1496,7 +1497,12 @@ def _read_batch_requests(stream) -> list[tuple[str, str, str | None]]:
     caller has a bug, unlike a session that has gone since it was listed.
     """
     requests: dict[tuple[str, str, str | None], None] = {}
-    for number, line in enumerate(stream, 1):
+    try:
+        lines = stream.readlines()
+    except UnicodeDecodeError as exc:
+        print(f"--batch: standard input is not valid text ({exc}).", file=sys.stderr)
+        raise SystemExit(1)
+    for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
@@ -1538,6 +1544,7 @@ def _cmd_export_batch(args: argparse.Namespace) -> None:
         return
 
     from sesh.cache import _dict_to_session
+    from sesh.read_errors import collect, describe
 
     rows: dict[tuple[str, str], list[dict]] = {}
     for row in _refresh_index(args)["sessions"]:
@@ -1561,21 +1568,23 @@ def _cmd_export_batch(args: argparse.Namespace) -> None:
         if key not in providers:
             providers[key] = _provider_for_session(session, agg_root)
         provider = providers[key]
-        fields = {
-            "project_path": session.project_path,
-            "model": session.model,
-            "timestamp": session.timestamp.isoformat(),
-            "messages": [_message_dict(m) for m in keep(provider.get_messages(session))],
-        }
+        with collect() as problems:
+            messages = provider.get_messages(session)
+        if problems:  # some or all of the transcript is missing from messages
+            return {"error": problems[0]}
+        fields = {"messages": [_message_dict(m) for m in keep(messages)]}
         if with_agents and hasattr(provider, "load_subagents"):
             # A broken sub-agent file must not cost the session itself.
             try:
-                agents = [_subagent_dict(meta, keep(interior))
-                          for meta, interior in provider.load_subagents(session)]
+                with collect() as problems:
+                    loaded = provider.load_subagents(session)
+                agents = [_subagent_dict(meta, keep(interior)) for meta, interior in loaded]
                 if agents:
                     fields["subagents"] = agents
+                if problems:
+                    fields["subagents_error"] = problems[0]
             except Exception as exc:
-                fields["subagents_error"] = f"{type(exc).__name__}: {exc}"
+                fields["subagents_error"] = describe(exc)
         return fields
 
     try:
@@ -1592,8 +1601,11 @@ def _cmd_export_batch(args: argparse.Namespace) -> None:
                 try:
                     fields = load(row)
                 except Exception as exc:
-                    fields = {"error": f"{type(exc).__name__}: {exc}"}
-                write(provider, sid, row.get("host"), fields)
+                    fields = {"error": describe(exc)}
+                # As `sesh sessions` gives them, and on errors too, so that a
+                # caller can tell the copies of a session apart.
+                about = {k: row.get(k) for k in ("project_path", "summary", "model", "timestamp")}
+                write(provider, sid, row.get("host"), {**about, **fields})
             if not seen:
                 write(provider, sid, host, {"error": "session not found"})
         sys.stdout.flush()

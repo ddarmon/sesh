@@ -21,6 +21,7 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 from sesh.providers.codex_store import (
     CodexStoreError,
     delete_session_data,
@@ -567,8 +568,8 @@ class CodexProvider(SessionProvider):
                     elif entry_type == "response_item" and payload.get("role") == "user":
                         pass
 
-        except OSError:
-            pass
+        except OSError as exc:
+            note(exc)
 
         return messages, output_tokens
 

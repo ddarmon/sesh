@@ -54,6 +54,7 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, _rewrite_guarded, remove_jsonl_entries
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"
 
@@ -391,7 +392,8 @@ def _iter_records(path: Path) -> Iterator[dict]:
                     continue
                 if isinstance(record, dict):
                     yield record
-    except OSError:
+    except OSError as exc:
+        note(exc)
         return
 
 

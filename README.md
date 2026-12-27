@@ -240,7 +240,7 @@ sesh snapshot delete <id> --force          # delete a snapshot
 
 Run `sesh --help` or `sesh <command> --help` for full details.
 
-### HTML rendering (Markdown + LaTeX)
+### Reading many sessions from a program
 
 To read many sessions from a program, pass them to `sesh export --batch`, one
 JSON object per line, and get one JSON object per line back. It takes seconds
@@ -253,12 +253,18 @@ sesh sessions --ungrouped --since 2026-12-01 | jq -c '.[]' | sesh export --batch
 
 Each input line needs `provider` and `id`, and can name a `host` in the
 cross-machine view. Each output line has `format` (now 1), those three fields,
-`project_path`, `model`, `timestamp`, `messages` and, if there are any,
-`subagents`. A session that cannot be read has `error` instead, and the rest
-continue. A session stored in several files gets a line for each. The content
+`project_path`, `summary` (its title), `model`, `timestamp`, `messages` and, if
+there are any, `subagents`. A session that cannot be read in full has `error`
+instead of `messages`, and the rest continue. If only sub-agents could not be
+read, `subagents_error` says so (except a Codex sub-agent file that cannot be
+opened at all: nothing else links it to its session). A session stored in several files gets a line
+for each; one file listed under two projects, through a symlink, gets one line,
+with the first project. An ID given without `host` matches every host. The content
 flags of `export` apply; `--include-tool-calls` adds tool calls without their
 results, which are usually most of the text. Check `format`, not the sesh
 version: it changes only if a field changes meaning or goes away.
+
+### HTML rendering (Markdown + LaTeX)
 
 `sesh export --format html` and the `sesh view` convenience command render
 a session as a **self-contained HTML page** with Markdown, fenced-code
