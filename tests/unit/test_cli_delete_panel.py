@@ -1,6 +1,9 @@
 import argparse
+import fcntl
 import json
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +13,7 @@ from sesh import cli
 
 @pytest.fixture
 def panel(tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")  # sesh reads the config below with it
     root = tmp_path / "panel"
     monkeypatch.setenv("SESH_PANEL_HOME", str(root))
     config = tmp_path / "config.toml"
@@ -29,7 +33,8 @@ def panel(tmp_path, monkeypatch):
         return dict(id=sid, provider=provider, project_path="/here", summary=sid,
                     timestamp="2026-12-23T00:00:00+00:00")
 
-    index = {"sessions": [row("p", "pi"), row("x", "codex"), row("solo", "pi")]}
+    # Codex can split one session over several files, each with an index row.
+    index = {"sessions": [row("p", "pi"), row("x", "codex"), row("x", "codex"), row("solo", "pi")]}
     monkeypatch.setattr(cli, "_refresh_index", lambda *a, **k: index)
     removed = []
 
@@ -142,3 +147,112 @@ def test_a_loaded_codex_member_is_waited_for_before_anything_is_deleted(
     assert removed == [] and all(p.exists() for p in paths(root))
     expected = "Nothing was deleted" if ending == "ctrl-c" else "Sessions deleted: none"
     assert expected in capsys.readouterr().err
+
+
+def _refused(panel, capsys, reason, **options):
+    root, _, removed = panel
+    with pytest.raises(SystemExit) as exc:
+        run("p", **options)
+    assert exc.value.code == 1 and removed == []
+    assert all(p.exists() for p in paths(root)[:3])
+    assert reason in capsys.readouterr().err
+
+
+def test_a_panel_sesh_panel_has_locked_is_kept(panel, capsys):
+    with open(panel[0] / "locks/p.state", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        _refused(panel, capsys, "Panel is in use")
+
+
+def test_a_round_whose_process_died_does_not_block(panel):
+    root, state, removed = panel
+    done = subprocess.Popen([sys.executable, "-c", ""])
+    done.wait()
+    doc = json.loads(state.read_text())
+    doc["rounds"] = [{"running": done.pid}]
+    state.write_text(json.dumps(doc))
+    run("p")
+    assert removed == ["x", "p"]
+
+
+def test_a_different_mirror_copy_is_kept(panel, capsys):
+    mirror = panel[0].parent / "mirror/p.json"
+    mirror.write_text(json.dumps({**json.loads(mirror.read_text()), "lead": "codex"}))
+    _refused(panel, capsys, "Mirror differs")
+    assert mirror.exists()
+
+
+def test_two_sessions_for_one_member_are_refused(panel, monkeypatch, capsys):
+    index = cli._refresh_index()
+    index["sessions"].append(dict(index["sessions"][0]))
+    _refused(panel, capsys, "Ambiguous panel member")
+
+
+def test_an_unsafe_panel_id_is_refused(panel, capsys):
+    root = panel[0]
+    doc = json.loads((root / "groups/p.json").read_text())
+    (root / "groups/..x.json").write_text(json.dumps({**doc, "id": "..x"}))
+    (root / "groups/p.json").rename(root / "groups/p.bak")
+    with pytest.raises(SystemExit):
+        run("p")
+    assert panel[2] == []
+    assert "Panel not deleted" in capsys.readouterr().err
+
+
+def test_a_member_added_during_the_prompt_stops_the_delete(panel, monkeypatch, capsys):
+    manifest = panel[0] / "groups/p.json"
+
+    def answer(_text):
+        doc = json.loads(manifest.read_text())
+        doc["members"]["claude"] = "new"
+        manifest.write_text(json.dumps(doc))
+        return "y"
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", answer)
+    _refused(panel, capsys, "Panel changed. Run the command again", force=False)
+
+
+def test_python_3_10_refuses_only_if_there_is_a_config(panel, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    _refused(panel, capsys, "needs Python 3.11")
+    os.unlink(os.environ["SESH_PANEL_CONFIG"])
+    run("p")
+    assert panel[2] == ["x", "p"]
+
+
+def test_force_names_every_session_first_and_history_covers_them(panel, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(cli, "_delete_history",
+                        lambda provider, item, dry_run: calls.append((item.id, dry_run)) or {})
+    run("x", history=True)
+    assert calls == [("x", False), ("p", False)]
+    assert "Deleting the whole panel p: pi p, codex x" in capsys.readouterr().err
+
+
+def test_ctrl_c_between_members_says_what_is_gone(panel, monkeypatch, capsys):
+    root, _, removed = panel
+
+    class Interrupted:
+        def delete_session(self, session):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("sesh.providers.pi.PiProvider", Interrupted)
+    with pytest.raises(SystemExit):
+        run("p")
+    assert "interrupted. Sessions deleted: codex" in capsys.readouterr().err
+    assert all(p.exists() for p in paths(root))  # so it can be retried
+
+
+def test_files_that_cannot_be_removed_are_named(panel, capsys):
+    root = panel[0]
+    stuck = root / "work/p/pi"
+    stuck.chmod(0o500)
+    try:
+        with pytest.raises(SystemExit):
+            run("p")
+    finally:
+        stuck.chmod(0o700)
+    err = capsys.readouterr().err
+    assert "must be removed by hand" in err and str(root / "work/p") in err
+    assert [p.exists() for p in paths(root)] == [False, False, True, False]

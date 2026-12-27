@@ -1,8 +1,13 @@
 from datetime import datetime, timezone
 import json
 
+import pytest
+
+from sesh import cli
+from sesh.cache import _session_to_dict
 from sesh.panels import collapse, memberships, tree_rows
-from sesh.models import Provider, SessionMeta
+from sesh.models import Provider, SearchResult, SessionMeta
+from tests.helpers import make_session
 
 
 def test_grouping_after_filter_and_ranked_hits(tmp_path):
@@ -28,3 +33,42 @@ def test_grouping_after_filter_and_ranked_hits(tmp_path):
     tree, badges = tree_rows({"here":[a],"there":[b]}, groups)
     assert tree == {"here":[a],"there":[]}
     assert badges == {("a","pi","p"):2}
+
+
+@pytest.fixture
+def one_panel(tmp_path, monkeypatch):
+    monkeypatch.setenv("SESH_PANEL_HOME", str(tmp_path / "panel"))
+    (tmp_path / "panel/groups").mkdir(parents=True)
+    (tmp_path / "panel/groups/g.json").write_text(json.dumps(
+        dict(id="g", version=1, lead="pi", members={"pi": "p", "codex": "x"})))
+    return [make_session(id=sid, provider=provider)
+            for sid, provider in (("x", Provider.CODEX), ("p", Provider.PI), ("solo", Provider.PI))]
+
+
+def test_sessions_and_search_output(one_panel, monkeypatch, capsys):
+    index = {"sessions": [_session_to_dict(s) for s in one_panel]}
+    monkeypatch.setattr(cli, "_require_index", lambda *a, **k: index)
+    monkeypatch.setattr(cli, "_refresh_index", lambda *a, **k: index)
+    hits = [SearchResult(session_id=s.id, project_path="/p", provider=s.provider,
+                         matched_line="needle", file_path="/f", timestamp=s.timestamp) for s in one_panel]
+    monkeypatch.setattr("sesh.search.search_sessions", lambda *a, **k: hits)
+
+    def rows(*argv):
+        monkeypatch.setattr("sys.argv", ["sesh", *argv])
+        cli.main()
+        return json.loads(capsys.readouterr().out)
+
+    for command, first in ((["sessions"], "p"), (["search", "needle"], "x")):
+        got = rows(*command)
+        assert [r["id"] for r in got] == [first, "solo"]
+        assert got[0]["panel_id"] == "g" and got[0]["panel_members"] == {"pi": "p", "codex": "x"}
+        assert "panel_id" not in got[1]
+        plain = rows(*command, "--ungrouped")
+        assert [r["id"] for r in plain] == ["x", "p", "solo"]
+        assert not any("panel_id" in r for r in plain)
+
+
+def test_a_split_codex_session_counts_once(one_panel):
+    x, p, _ = one_panel
+    _, badges = tree_rows({"here": [x, x, p]}, memberships())
+    assert badges == {(None, "pi", "p"): 2}

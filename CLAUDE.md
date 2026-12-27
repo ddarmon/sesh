@@ -897,13 +897,14 @@ the session is deleted via the provider's `delete_session` method:
 
 CLI equivalents:
 
--   `sesh delete <session-id>` --- delete a single session by ID
+-   `sesh delete <session-id>` --- delete a session by ID, and its whole
+    panel if it is in one (see "Panels"; `--session-only` opts out)
 -   `sesh delete last` --- delete the most recently active session (the
     one with the newest `timestamp` in the index); scope it to one
     provider with `--provider`
 -   `sesh clean <query>` --- delete all sessions matching a search query
 -   `sesh clean --empty` --- delete every empty session (see Key
-    conventions); discovers fresh first
+    conventions); discovers fresh first. Neither form looks at panels
 
 Both commands require interactive confirmation by default. In
 non-interactive contexts (piped stdin, LLM agents), they refuse unless
@@ -951,6 +952,35 @@ filtered copy to a same-directory temp file (original mode preserved),
 re-stats the original before `os.replace`, and starts over if it changed
 (`ATTEMPTS` tries, then `HistoryWriteError`). That narrows the race with
 concurrent appenders but cannot close it; the CLIs take no shared lock.
+
+## Panels
+
+sesh-panel, a separate optional tool, runs one discussion through several
+agents and records which native sessions belong to it. `src/sesh/panels.py`
+reads those membership files; nothing else in sesh depends on them, and with
+none present the output is unchanged.
+
+-   **Files**: `~/.local/share/sesh-panel/groups/{panel id}.json` (or
+    `$SESH_PANEL_HOME/groups/`), with `version` 1, `id`, `lead` and `members`
+    (provider name to session id). In aggregation mode each host's default
+    folder and `.pi/agent/sesh-panel-groups/` are read, and panels group
+    within a host. Invalid files are skipped.
+-   **Grouping is presentation only.** `collapse` (`sesh sessions`,
+    `sesh search`; `--ungrouped` opts out) and `tree_rows` (the TUI; `g`
+    toggles) show one row per panel. The index, stats, bookmarks, exports and
+    ID lookup keep native records. The TUI does not group while filtering.
+-   **Whole-panel delete** (`delete_panel`; `sesh delete` on any member, `d`
+    on a grouped row) is local only. It takes sesh-panel's own lock
+    (`locks/{id}.state`), then refuses if the manifest, conversation or
+    mirror copy (`group_mirror` in sesh-panel's config) disagree or a round's
+    process is alive. Paths are built from the validated panel id, never read
+    from a manifest. The **Codex member goes first**, because it is the one
+    that can refuse (see "Session deletion"). A failure there leaves the panel
+    whole; a later one leaves earlier deletions in effect, and the panel can
+    be deleted again through a remaining member. Files that cannot be removed
+    once the sessions are gone are named in the error.
+-   `sesh clean` deletes matching sessions only. It neither removes the panel
+    nor checks whether it is running.
 
 ## Project move
 
@@ -1005,12 +1035,12 @@ the index, then query it.
 | `sesh refresh`                                                                                            | Discover sessions and rebuild the index  |
 | `sesh doctor [--provider NAME] [--strict] [--human]`                                                       | Read-only provider and dependency diagnostics (JSON or human-friendly text) |
 | `sesh projects`                                                                                           | List projects from the index             |
-| `sesh sessions [--project PATH] [--provider NAME] [--since DATE] [--until DATE] [--limit N] [--bookmarked]` | List sessions with optional filters      |
+| `sesh sessions [--project PATH] [--provider NAME] [--since DATE] [--until DATE] [--limit N] [--bookmarked] [--ungrouped]` | List sessions with optional filters      |
 | `sesh stats [--project PATH] [--provider NAME]`                                                           | Aggregate session statistics from the index |
 | `sesh messages <id\|last> [--limit N] [--offset N] [--summary] [--include-tools] [--include-thinking] [--full] [--include-hidden]` | Load messages for a session              |
-| `sesh search <query> [--titles-only] [--provider NAME] [--project PATH] [--since DATE] [--until DATE] [--limit N]` | Search session titles and transcript text, ranked |
+| `sesh search <query> [--titles-only] [--provider NAME] [--project PATH] [--since DATE] [--until DATE] [--limit N] [--ungrouped]` | Search session titles and transcript text, ranked |
 | `sesh bookmarks`                                                                                          | List bookmarked sessions (joined with the index) |
-| `sesh delete <id\|last> [--provider NAME] [--history] [--force] [--dry-run]`                              | Delete a session by ID, or the most recent with `last` |
+| `sesh delete <id\|last> [--provider NAME] [--session-only] [--history] [--force] [--dry-run]`             | Delete a session (and its panel) by ID, or the most recent with `last` |
 | `sesh clean <query>\|--empty [--history] [--force] [--dry-run]`                                           | Delete sessions matching a search query, or all empty sessions |
 | `sesh resume <id\|last> [--provider NAME]`                                                                | Resume a session in its provider's CLI   |
 | `sesh export <id\|last> [--provider NAME] [--format md/json/html] [-o FILE] [--include-tools] [--include-thinking] [--full] [--include-hidden] [--no-agents]` | Export a session to Markdown, JSON, or HTML |

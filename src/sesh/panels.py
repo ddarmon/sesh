@@ -85,7 +85,8 @@ def tree_rows(sessions, index):
     for choices in selected.values():
         bucket, lead, group = max(choices, key=lambda x: x[1].provider.value == x[2]["lead"])
         visible[bucket].append(replace(lead, timestamp=max(s.timestamp for _, s, _ in choices)))
-        badges[lead.host, lead.provider.value, lead.id] = len(choices)
+        # Codex can split one session over several files, each with a row.
+        badges[lead.host, lead.provider.value, lead.id] = len({s.provider for _, s, _ in choices})
     return visible, badges
 
 
@@ -107,21 +108,33 @@ def deletion_plan(session, sessions):
             provider = item.provider.value
             if item.host is None and members.get(provider) == item.id:
                 if provider in found:
-                    raise ValueError("Ambiguous panel member")
+                    # Codex can split one session over several files, and its
+                    # provider deletes them all. Two of any other is unexpected.
+                    if provider != "codex":
+                        raise ValueError("Ambiguous panel member")
+                    continue
                 found[provider] = item
     if session.provider.value not in found:
         raise ValueError("Refresh before deleting")
     return group, found
 
 
+def _mirror_folder():
+    """sesh-panel's ``group_mirror`` setting, or None."""
+    cfg = Path(os.environ.get("SESH_PANEL_CONFIG", "~/.config/sesh-panel/config.toml")).expanduser()
+    if not cfg.exists():
+        return None
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10. Ignoring the file could leave a mirror behind.
+        raise ValueError(f"Reading {cfg} needs Python 3.11 or later. Reinstall sesh with it") from None
+    return tomllib.loads(cfg.read_text()).get("group_mirror")
+
+
 def delete_panel(group, found, remove):
     """Hold the panel writer lock through validation and native deletion."""
     import fcntl
     import re
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib
 
     key = group["id"]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,120}", key):
@@ -129,10 +142,12 @@ def delete_panel(group, found, remove):
     root = Path(os.environ.get("SESH_PANEL_HOME", "~/.local/share/sesh-panel")).expanduser()
     manifest = root / "groups" / (key + ".json")
     conversation = root / "conversations" / manifest.name
-    cfg = Path(os.environ.get("SESH_PANEL_CONFIG", "~/.config/sesh-panel/config.toml")).expanduser()
-    mirror = tomllib.loads(cfg.read_text()).get("group_mirror") if cfg.exists() else None
+    mirror = _mirror_folder()
     with (root / "locks" / (key + ".state")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Panel is in use. Wait for it to finish") from None
         state = json.loads(conversation.read_text())
         if (json.loads(manifest.read_text()) != group or state.get("id") != key
                 or state.get("sessions") != group["members"]):
@@ -154,11 +169,26 @@ def delete_panel(group, found, remove):
         # no other member may be gone.
         for _, item in sorted(found.items(), key=lambda member: member[0] != "codex"):
             remove(item)
-        if copy and copy != manifest:
-            copy.unlink(missing_ok=True)
-        conversation.unlink()
-        manifest.unlink()
+        # sesh finds a panel through its sessions, which are gone now, so it
+        # could not come back for a file left here. Try them all, and say
+        # what stayed.
+        left = []
+
+        def discard(path, how):
+            try:
+                how(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                left.append(f"{path} ({exc.strerror or exc})")
+
         # Prompts, project copies and anything participants made there.
         work = root / "work" / key
         if work.is_dir() and not work.is_symlink():
-            shutil.rmtree(work)
+            discard(work, shutil.rmtree)
+        if copy and copy != manifest:
+            discard(copy, Path.unlink)
+        discard(conversation, Path.unlink)
+        discard(manifest, Path.unlink)
+        if left:
+            raise OSError("The sessions were deleted, but these must be removed by hand: " + "; ".join(left))

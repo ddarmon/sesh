@@ -13,6 +13,7 @@ from sesh.models import Provider, SessionMeta
     ["success", "cancel", "changed", "busy", "loaded", "failure", "aggregate"],
 )
 def test_delete_panel(tmp_path, monkeypatch, mode):
+    pytest.importorskip("tomllib")  # sesh reads the config below with it
     monkeypatch.setenv("SESH_PANEL_HOME", str(tmp_path))
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'group_mirror = "{tmp_path}/mirror"')

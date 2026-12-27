@@ -110,7 +110,7 @@ and live updates.
 | `v`      | Open the selected session in the browser viewer             |
 | `L`      | Toggle a live-updating browser view                         |
 | `e`      | Export session to clipboard as Markdown                    |
-| `d`      | Delete the selected session (with confirmation)            |
+| `d`      | Delete the selected session, or the whole panel on a grouped row (with confirmation) |
 | `m`      | Move selected project path (full or metadata-only)         |
 | `Tab`    | Move focus between the session tree and the transcript      |
 | `↑`/`↓`  | Move the message selection (also `j`/`k`; `Home`/`End` jump) |
@@ -123,6 +123,8 @@ and live updates.
 | `h`      | Toggle hidden records (system prompt, injected text)       |
 | `a`      | Toggle provider-native sub-agent thread visibility         |
 | `F`      | Toggle fullscreen message pane                             |
+| `g`      | Toggle grouping of sesh-panel sessions                     |
+| `P`      | Open the selected session's panel in sesh-panel            |
 | `S`      | Open Terminal-tab snapshots (macOS only)                   |
 | `?`      | Show keyboard shortcuts help                               |
 | `q`      | Quit                                                       |
@@ -203,8 +205,8 @@ sesh search "some query" --titles-only    # session titles only
 sesh search "some query" --provider claude --project /path  # filter results
 sesh search "some query" --since 2026-06-01 --limit 10      # newest 10 since a date
 sesh bookmarks                            # list bookmarked sessions
-sesh delete <session-id>                  # delete a single session by ID
-sesh delete <session-id> --session-only   # keep the rest of its panel (default: delete the whole panel)
+sesh delete <session-id>                  # delete a session by ID, and its whole panel if it is in one
+sesh delete <session-id> --session-only   # delete just this session and keep the rest of its panel
 sesh delete last                          # delete the most recently active session
 sesh delete last --provider pi            # delete the most recent pi session
 sesh delete <session-id> --history        # also remove its prompt-history entries
@@ -703,6 +705,7 @@ src/sesh/
   cli.py             # argparse CLI with JSON subcommands
   app.py             # Textual TUI, layout, keybindings
   bookmarks.py       # bookmark persistence (load/save)
+  panels.py          # sesh-panel membership files: grouping, whole-panel delete
   preferences.py     # view preference persistence (load/save)
   export.py          # shared Markdown/JSON/HTML rendering
   liveview.py        # private loopback server for live browser views
@@ -740,7 +743,11 @@ native clients first. A running panel blocks deletion. The Codex session is
 deleted first, because Codex can still have it loaded for about a minute after
 it is closed: `sesh delete` waits for that, and the TUI asks you to try again,
 with nothing deleted. Provider deletion is sequential and cannot be rolled
-back. A later failure leaves earlier deletions in effect. Prompt history cleanup is a separate checkbox. The cross-machine
+back. A later failure leaves earlier deletions in effect.
+On the command line, `sesh delete` on any member deletes the whole panel,
+also with `--force` and when `last` or `--provider` picked the member.
+`sesh clean` deletes only the sessions that match: it keeps a panel's other
+sessions and saved answers, and does not check whether the panel is running. Prompt history cleanup is a separate checkbox. The cross-machine
 view remains read-only. Press `g` before deleting just one member.
 
 Press `g` before searching to see individual hits.

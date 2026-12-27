@@ -227,6 +227,10 @@ class ConfirmDeleteScreen(ModalScreen[bool]):
         padding: 1 2;
     }
 
+    #confirm-panel {
+        width: 100%;
+    }
+
     #confirm-buttons {
         margin-top: 1;
         height: 3;
@@ -253,7 +257,7 @@ class ConfirmDeleteScreen(ModalScreen[bool]):
             yield Label("Delete panel and listed local sessions?" if self.panel else "Delete this session?")
             yield Label(Text(self.summary[:60], style="dim"))
             if self.panel:
-                yield Label(Text(self.panel))
+                yield Label(Text(self.panel), id="confirm-panel")
             if self.history_option:
                 yield Checkbox(
                     "Also delete prompt history", value=False, id="confirm-history"
@@ -1264,8 +1268,14 @@ class SeshApp(App):
 
         # Bookmarks section
         if self._bookmarks:
+            # Grouping (off while filtering) hides members other than the
+            # lead, and any of them can be bookmarked.
+            pool = all_sessions if filter_text or provider_filter else sorted(
+                (s for rows in self.sessions.values() for s in rows),
+                key=lambda s: s.timestamp, reverse=True,
+            )
             bookmarked = [
-                s for s in all_sessions
+                s for s in pool
                 if (s.provider.value, s.id) in self._bookmarks
             ]
             if bookmarked:
@@ -1306,7 +1316,8 @@ class SeshApp(App):
         # Bookmarks section
         if self._bookmarks:
             bookmarked = []
-            for proj_path, sessions in visible.items():
+            # Not ``visible``: grouping hides members that can be bookmarked.
+            for proj_path, sessions in self.sessions.items():
                 for s in sessions:
                     if (s.provider.value, s.id) not in self._bookmarks:
                         continue
@@ -2656,7 +2667,8 @@ class SeshApp(App):
         lines = [f"{name}  {item.id[:18]}" for name, item in found.items()]
         missing = set(group["members"]) - found.keys()
         if missing:
-            lines.append("Unindexed, skipped: " + ", ".join(sorted(missing)))
+            lines.append("Unindexed, skipped: " + ", ".join(sorted(missing))
+                         + ". Press r first if this is unexpected.")
         lines.append("Includes native child sessions, saved panel answers and panel work folders. Cannot be undone.")
         screen = ConfirmDeleteScreen(session.summary, history_option=True, panel="\n".join(lines))
 

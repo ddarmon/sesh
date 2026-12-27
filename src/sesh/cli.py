@@ -1195,6 +1195,12 @@ def _delete_panel(args, session, index: dict, providers_map: dict) -> None:
         "Delete the panel and these sessions?",
         force=args.force,
     )
+    if args.force:
+        print(
+            f"Deleting the whole panel {group['id']}: "
+            + ", ".join(f"{name} {item.id}" for name, item in found.items()),
+            file=sys.stderr,
+        )
     if not with_history:
         with_history = _prompt_for_history(pairs, force=args.force)
 
@@ -1221,9 +1227,10 @@ def _delete_panel(args, session, index: dict, providers_map: dict) -> None:
         # Codex goes first, so nothing else was deleted before the wait.
         print("Cancelled. Nothing was deleted.", file=sys.stderr)
         raise SystemExit(1) from None
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
         done = ", ".join(removed) or "none"
-        print(f"Delete stopped: {exc}. Sessions deleted: {done}", file=sys.stderr)
+        reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else exc
+        print(f"Delete stopped: {reason}. Sessions deleted: {done}", file=sys.stderr)
         raise SystemExit(1)
 
     out = {"deleted_panel": info}
@@ -2058,7 +2065,8 @@ def main() -> None:
             "Search for sessions using ripgrep and delete all matches. "
             "Use --dry-run to preview what would be deleted without making changes. "
             "Supports Claude, Codex, Cursor, Copilot, pi, Gemini, opencode, Cline, and Antigravity "
-            "sessions."
+            "sessions. Each match is deleted on its own: a sesh-panel panel's "
+            "other sessions and saved answers are kept."
         ),
     )
     p_clean.add_argument(
@@ -2097,7 +2105,7 @@ def main() -> None:
     # delete
     p_delete = sub.add_parser(
         "delete",
-        help="Delete a single session by ID (or 'last')",
+        help="Delete a session, or the panel it belongs to, by ID (or 'last')",
         description=(
             "Delete a session by its ID, or the most recently active session "
             "with the literal 'last'. With --provider, 'last' is scoped to that "
@@ -2106,7 +2114,8 @@ def main() -> None:
             "--force is passed. Use --dry-run to preview without deleting. "
             "If the session belongs to a sesh-panel panel, the whole panel is "
             "deleted: every member session, the saved answers and the work "
-            "folders. Use --session-only to delete just the one session."
+            "folders, whichever member --provider or 'last' picked. Use "
+            "--session-only to delete just the one session."
         ),
     )
     p_delete.add_argument(

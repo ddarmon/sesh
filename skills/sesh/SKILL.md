@@ -82,7 +82,8 @@ that ID return only the lead agent's transcript. For every participant's answers
 errors and the reviewer's comparison, run `sesh-panel show PANEL_ID` (JSON, on
 the machine that ran the panel; needs sesh-panel installed). To see how one
 participant reached its answer, use its ID from `panel_members` with
-`sesh messages`.
+`sesh messages`. Both commands show one row per panel; pass `--ungrouped` for a
+row per session.
 
 ## Content visibility flags
 
