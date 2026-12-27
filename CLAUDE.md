@@ -863,7 +863,8 @@ the session is deleted via the provider's `delete_session` method:
     been idle for 60 s (`thread_unload_delay_secs`; seen in 0.180.0), and the
     lock does not say whether a client is attached. So the CLI
     (`cli._patient_delete`) waits up to 75 s, shared by all deletes of one
-    command, then refuses. The TUI does not wait, because it deletes on the UI
+    command, then refuses. Ctrl-C during the wait stops there, and `clean`
+    still reports what it had deleted (`"cancelled": true`). The TUI does not wait, because it deletes on the UI
     thread; its message says to try again in a minute. Without databases (older Codex) no
     process is started. SQLite does not zero freed pages, so deleted text can
     remain in a database file's free space, as after Codex's own delete
@@ -1107,7 +1108,8 @@ the earliest-started one whose binary is a provider CLI (seeing through a
         counts; sub-agent locks map to their root.
     Codex, pi, Gemini, and opencode keep no such record (Codex's
     `thread-writer-locks/{id}.lock` carries no pid, and its holder can be the
-    shared `codex app-server` instead of the tab's own process; the opencode TUI is a client of a shared `opencode serve` process).
+    shared `codex app-server` instead of the tab's own process; the opencode
+    TUI is a client of a shared `opencode serve` process).
 2.  `argv` --- a session id on the agent's command line (`codex resume <id>`,
     `pi --session <id>`, ...). Exact at launch, stale if the session was
     switched in-app afterward. A fork (`--fork-session`, `codex fork`) is

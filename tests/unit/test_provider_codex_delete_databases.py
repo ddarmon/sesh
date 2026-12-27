@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
 import sqlite3
 import subprocess
 import sys
+from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from sesh import cli
-from sesh.models import Provider
+from sesh.cache import _session_to_dict
+from sesh.models import Provider, SearchResult
 from sesh.providers import codex_store
 from sesh.providers.codex import CodexProvider
 from sesh.providers.codex_store import CodexStoreError
@@ -365,51 +369,135 @@ def test_a_session_open_in_codex_is_refused_untouched(home, codex, open_id) -> N
 
 
 @pytest.fixture
-def loaded(home: Path):
-    """Hold s1's lock, as Codex's app-server does; call the result to let go."""
+def hold(home: Path):
+    """``hold(id)`` takes a session's lock, as Codex's app-server does, and
+    returns a function that lets go of it."""
     (home / "thread-writer-locks").mkdir()
-    with open(home / "thread-writer-locks" / "s1.lock", "w") as held:
+    files = []
+
+    def take(sid):
+        held = open(home / "thread-writer-locks" / f"{sid}.lock", "w")
+        files.append(held)
         fcntl.flock(held, fcntl.LOCK_EX)
-        yield lambda: fcntl.flock(held, fcntl.LOCK_UN)
+        return lambda: fcntl.flock(held, fcntl.LOCK_UN)
+
+    yield take
+    for held in files:
+        held.close()
 
 
-def _s1(home: Path):
-    return make_session(id="s1", provider=Provider.CODEX,
-                        source_path=str(home / "sessions" / "2026" / "rollout-s1.jsonl"))
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock that only ``sleep`` moves. ``clock.at[n]`` runs on the nth sleep."""
+    fake = SimpleNamespace(now=0.0, at={})
+
+    def sleep(seconds):
+        fake.now += seconds
+        assert fake.now < 500, "waited far past the limit"
+        fake.at.get(int(fake.now), lambda: None)()
+
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: fake.now, sleep=sleep))
+    return fake
 
 
-def test_the_cli_waits_for_codex_to_let_go(home, codex, loaded, monkeypatch, capsys) -> None:
+def _interrupt():
+    raise KeyboardInterrupt
+
+
+def _source(home: Path, sid: str) -> str:
+    return str(home / "sessions" / "2026" / f"rollout-{sid}.jsonl")
+
+
+@pytest.fixture
+def sesh_delete(home, monkeypatch):
+    index = {"sessions": [_session_to_dict(make_session(
+        id="s1", provider=Provider.CODEX, source_path=_source(home, "s1")))]}
+    monkeypatch.setattr(cli, "_refresh_index", lambda *a, **k: index)
+    return lambda: cli.cmd_delete(Namespace(session_id="s1", provider=None, force=True, dry_run=False))
+
+
+@pytest.fixture
+def sesh_clean(home, monkeypatch):
+    def run(*ids):
+        hits = [SearchResult(session_id=sid, project_path="/p", provider=Provider.CODEX,
+                             matched_line="needle", file_path=_source(home, sid)) for sid in ids]
+        monkeypatch.setattr("sesh.search.ripgrep_search", lambda *a, **k: hits)
+        monkeypatch.setattr(cli, "_build_cwd_lookup", lambda: {})
+        cli.cmd_clean(Namespace(query="needle", force=True, dry_run=False))
+    return run
+
+
+@pytest.mark.parametrize("loaded_id", ["s1", "kid"])
+def test_sesh_delete_waits_for_codex_to_let_go(home, codex, hold, clock, sesh_delete, capsys, loaded_id) -> None:
     codex()
-    polls = []
-
-    def sleep(_seconds):
-        _assert_kept(home)
-        polls.append(1)
-        if len(polls) == 3:
-            loaded()
-
-    monkeypatch.setattr(cli.time, "sleep", sleep)
-    cli._patient_delete()(CodexProvider(), _s1(home))
-    assert len(polls) == 3
+    release = hold(loaded_id)
+    clock.at[2] = lambda: _assert_kept(home)
+    clock.at[3] = release
+    sesh_delete()
+    assert clock.now == 3
     _assert_only_s2_left(home)
     out = capsys.readouterr()
-    assert out.out == ""  # stdout is JSON
+    assert json.loads(out.out)["deleted"]["session_id"] == "s1"
     assert out.err.count("Waiting up to 75 seconds") == 1
 
 
-def test_the_cli_gives_up_once_for_all_deletes(home, codex, loaded, monkeypatch, capsys) -> None:
+def test_sesh_delete_gives_up(home, codex, hold, clock, sesh_delete, capsys) -> None:
     codex()
-    now = [0.0]
-    monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(cli.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
-    delete = cli._patient_delete()
-    for _ in range(2):
-        with pytest.raises(CodexStoreError, match="Nothing was deleted"):
-            delete(CodexProvider(), _s1(home))
-        assert now[0] == 75
-    assert capsys.readouterr().err.count("Waiting") == 1
+    hold("s1")
+    with pytest.raises(SystemExit) as exc:
+        sesh_delete()
+    assert (exc.value.code, clock.now) == (1, 75)
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "Nothing was deleted" in out.err
     _assert_kept(home)
     assert _calls(home) == []
+
+
+def test_ctrl_c_during_the_wait_deletes_nothing(home, codex, hold, clock, sesh_delete, capsys) -> None:
+    codex()
+    hold("s1")
+    clock.at[2] = _interrupt
+    with pytest.raises(SystemExit) as exc:
+        sesh_delete()
+    assert exc.value.code == 1
+    assert "Cancelled. Nothing was deleted." in capsys.readouterr().err
+    _assert_kept(home)
+    assert _calls(home) == []
+
+
+def test_sesh_clean_shares_one_wait(home, codex, hold, clock, sesh_clean, capsys) -> None:
+    codex()
+    hold("s1")
+    hold("s2")
+    sesh_clean("s1", "s2")
+    assert clock.now == 75
+    out = capsys.readouterr()
+    assert [e["session_id"] for e in json.loads(out.out)["errors"]] == ["s1", "s2"]
+    assert out.err.count("Waiting") == 1
+    _assert_kept(home)
+
+
+def test_sesh_clean_waits_then_deletes(home, codex, hold, clock, sesh_clean, capsys) -> None:
+    codex()
+    clock.at[3] = hold("s1")
+    sesh_clean("s1")
+    assert clock.now == 3
+    assert json.loads(capsys.readouterr().out)["total"] == 1
+    _assert_only_s2_left(home)
+
+
+def test_ctrl_c_in_sesh_clean_reports_what_was_deleted(home, codex, hold, clock, sesh_clean, capsys) -> None:
+    codex()
+    hold("s1")
+    clock.at[2] = _interrupt
+    with pytest.raises(SystemExit) as exc:
+        sesh_clean("s2", "s1")
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert [d["session_id"] for d in out["deleted"]] == ["s2"]
+    assert out["cancelled"] is True
+    assert _rollouts(home) == ["kid", "s1"]
 
 
 def test_a_missing_command_keeps_the_session(home, codex) -> None:
