@@ -898,7 +898,8 @@ the session is deleted via the provider's `delete_session` method:
 CLI equivalents:
 
 -   `sesh delete <session-id>` --- delete a session by ID, and its whole
-    panel if it is in one (see "Panels"; `--session-only` opts out)
+    panel if it is in one (see "Panels"; `--session-only` and `--provider`
+    opt out)
 -   `sesh delete last` --- delete the most recently active session (the
     one with the newest `timestamp` in the index); scope it to one
     provider with `--provider`

@@ -80,6 +80,35 @@ def test_dry_run_and_session_only(panel, capsys):
     assert all(p.exists() for p in paths(root))
 
 
+@pytest.mark.parametrize("sid", ["x", "last"])
+def test_provider_deletes_only_that_session(panel, capsys, sid):
+    root, _, removed = panel
+    run(sid, provider="codex", dry_run=True)
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["would_delete"]["session_id"] == "x"
+    assert "keeps the rest of the panel" in captured.err and removed == []
+    run(sid, provider="codex")
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["deleted"]["session_id"] == "x"
+    assert "sesh delete x\n" in captured.err  # not 'last', which can be another session
+    assert removed == ["x"]
+    assert all(p.exists() for p in paths(root))
+
+
+def test_provider_prompt_says_the_panel_stays(panel, monkeypatch):
+    prompts = []
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda text: prompts.append(text) or "n")
+    with pytest.raises(SystemExit):
+        run("x", provider="codex", force=False)
+    assert "keeps the rest of the panel" in prompts[0] and panel[2] == []
+
+
+def test_provider_says_nothing_about_panels_outside_one(panel, capsys):
+    run("solo", provider="pi")
+    assert panel[2] == ["solo"] and "panel" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("answer", ["n", "y"])
 def test_prompt_names_the_panel(panel, monkeypatch, answer):
     root, _, removed = panel

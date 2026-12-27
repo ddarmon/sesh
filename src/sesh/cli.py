@@ -1303,12 +1303,23 @@ def cmd_delete(args: argparse.Namespace) -> None:
         )
         raise SystemExit(1)
 
+    panel_note = ""
     if not getattr(args, "session_only", False):
         from sesh.panels import memberships
 
         if (session.host, session.provider.value, session.id) in memberships():
-            _delete_panel(args, session, index, providers_map)
-            return
+            if not args.provider:
+                _delete_panel(args, session, index, providers_map)
+                return
+            # A provider filter must never widen the delete to other providers.
+            # Name the ID: without --provider, 'last' can be another session.
+            panel_note = (
+                "This session is part of a panel. --provider deletes only this "
+                "session and keeps the rest of the panel.\n"
+                f"To delete the whole panel instead: sesh delete {session.id}\n"
+            )
+    if panel_note and (args.force or args.dry_run):
+        print(panel_note, end="", file=sys.stderr)
 
     if not args.dry_run:
         _confirm_destructive(
@@ -1318,6 +1329,7 @@ def cmd_delete(args: argparse.Namespace) -> None:
             f"  Summary:   {session_data['summary']}\n"
             f"  Timestamp: {session_data['timestamp']}\n"
             + ("  History:   prompt history will also be removed\n" if with_history else "")
+            + panel_note
             + "Delete this session?",
             force=args.force,
         )
@@ -2114,8 +2126,8 @@ def main() -> None:
             "--force is passed. Use --dry-run to preview without deleting. "
             "If the session belongs to a sesh-panel panel, the whole panel is "
             "deleted: every member session, the saved answers and the work "
-            "folders, whichever member --provider or 'last' picked. Use "
-            "--session-only to delete just the one session."
+            "folders. With --provider or --session-only, only the one session "
+            "is deleted and the rest of the panel stays."
         ),
     )
     p_delete.add_argument(
@@ -2131,7 +2143,10 @@ def main() -> None:
         "--provider",
         metavar="NAME",
         choices=PROVIDER_CHOICES,
-        help="Disambiguate if the same ID exists in multiple providers",
+        help=(
+            "Match only this provider's sessions, and delete only the one "
+            "session even if it belongs to a panel"
+        ),
     )
     p_delete.add_argument(
         "--force",

@@ -89,8 +89,8 @@ bookmarks, deletion, cleanup, and moves are disabled in aggregation mode.
 ## Administrative operations: only on request
 
 `sesh delete` on any member of a panel deletes the whole panel: every member
-session, the saved answers and the work folders. `--provider` and `last` only
-pick the member. `--session-only` deletes one. `sesh clean` deletes only the
+session, the saved answers and the work folders. `last` only
+picks the member. `--provider` or `--session-only` deletes just the one session. `sesh clean` deletes only the
 matching sessions and keeps the panel's saved answers.
 
 ```bash

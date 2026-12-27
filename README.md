@@ -208,7 +208,7 @@ sesh bookmarks                            # list bookmarked sessions
 sesh delete <session-id>                  # delete a session by ID, and its whole panel if it is in one
 sesh delete <session-id> --session-only   # delete just this session and keep the rest of its panel
 sesh delete last                          # delete the most recently active session
-sesh delete last --provider pi            # delete the most recent pi session
+sesh delete last --provider pi            # delete the most recent pi session, and only that session
 sesh delete <session-id> --history        # also remove its prompt-history entries
 sesh clean "some query" --dry-run         # preview matching sessions to delete
 sesh resume <session-id>                  # resume in provider CLI
@@ -745,7 +745,8 @@ it is closed: `sesh delete` waits for that, and the TUI asks you to try again,
 with nothing deleted. Provider deletion is sequential and cannot be rolled
 back. A later failure leaves earlier deletions in effect.
 On the command line, `sesh delete` on any member deletes the whole panel,
-also with `--force` and when `last` or `--provider` picked the member.
+also with `--force` and when `last` picked the member. With `--provider` or
+`--session-only` it deletes only that session and keeps the rest of the panel.
 `sesh clean` deletes only the sessions that match: it keeps a panel's other
 sessions and saved answers, and does not check whether the panel is running. Prompt history cleanup is a separate checkbox. The cross-machine
 view remains read-only. Press `g` before deleting just one member.
