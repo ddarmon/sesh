@@ -40,7 +40,7 @@ addresses=$(ifconfig 2>/dev/null | awk '$1 == "inet" { print $2 }')
 hosts=$(awk 'tolower($1) == "host" { for (i = 2; i <= NF; i++) if ($i !~ /[*?!]/ && $i !~ /github/) print $i }' ~/.ssh/config 2>/dev/null | sort -u)
 for host in $hosts; do
     (
-        address=$(ssh -G "$host" | awk '$1 == "hostname" { print $2 }')
+        address=$(ssh -G "$host" 2>/dev/null | awk '$1 == "hostname" { print $2 }')
         grep -qxF -- "$address" <<<"$addresses" && { echo "$host: this machine"; exit; }
         out=$(ssh -T -o BatchMode=yes -o ConnectTimeout=15 "$host" bash -s -- "$version" "'$dry'" <<<"$remote" 2>&1)
         code=$?
