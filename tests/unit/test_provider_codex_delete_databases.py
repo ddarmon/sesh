@@ -220,6 +220,71 @@ def test_discovery_lists_a_session_whose_delete_was_killed(home, codex) -> None:
     _assert_kept(home)
 
 
+def _refuse_moves(monkeypatch) -> None:
+    def replace(*args):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(codex_store.os, "replace", replace)
+
+
+def test_discovery_warns_and_lists_the_rest_when_it_cannot_recover(home, codex, monkeypatch, capsys) -> None:
+    _set_aside_by_a_killed_delete(home, "s1")
+    _refuse_moves(monkeypatch)
+    assert [s.id for s in CodexProvider().get_sessions("/p")] == ["s2"]
+    assert "denied" in capsys.readouterr().err
+
+
+def test_a_delete_stops_when_it_cannot_recover(home, codex, monkeypatch) -> None:
+    codex()
+    _set_aside_by_a_killed_delete(home, "kid")
+    _refuse_moves(monkeypatch)
+    with pytest.raises(CodexStoreError, match="denied"):
+        _delete(home)
+    assert _calls(home) == []
+    assert _rollouts(home) == ["s1", "s2"]
+
+
+def test_an_aggregated_home_is_not_written_to(home, codex) -> None:
+    _set_aside_by_a_killed_delete(home, "s1")
+    CodexProvider(base_dir=home.parent, host="laptop").get_sessions("/p")
+    assert _rollouts(home) == ["kid", "s2"]
+
+
+def test_a_file_another_sesh_already_put_back(home, codex, monkeypatch) -> None:
+    _set_aside_by_a_killed_delete(home, "kid", "s1")
+    real = os.replace
+
+    def raced(source, target):
+        real(source, target)
+        raise FileNotFoundError(source)
+
+    monkeypatch.setattr(codex_store.os, "replace", raced)
+    codex_store.recover_rollouts(home)
+    _assert_kept(home)
+
+
+def test_a_provider_that_already_listed_sees_new_children(home, codex) -> None:
+    codex()
+    _set_aside_by_a_killed_delete(home, "kid")
+    aside = next(home.glob("sesh-delete-*"))
+    hidden = aside.rename(home / "hidden")
+    provider = CodexProvider()
+    session = next(s for s in provider.get_sessions("/p") if s.id == "s1")
+    hidden.rename(aside)
+    provider.delete_session(session)
+    _assert_only_s2_left(home)
+
+
+def test_only_an_exact_id_in_the_file_name_matches(home, codex) -> None:
+    codex()
+    folder = home / "sessions" / "2026"
+    for name in ("rollout-s10", "rollout-xs1", "rollout-s1-s3", "rollout-t-s4_s1"):
+        write_jsonl(folder / f"{name}.jsonl", [{}])
+    assert [p.stem for p in codex_store.find_rollouts(home / "sessions", ["s1"])["s1"]] == ["rollout-s1"]
+    _delete(home)
+    assert _rollouts(home) == ["s1-s3", "s10", "s2", "t-s4_s1", "xs1"]
+
+
 def test_a_running_delete_is_not_recovered(home, codex) -> None:
     folder = home / f"sesh-delete-{os.getpid()}-x"
     write_jsonl(folder / "sessions" / "2026" / "rollout-busy.jsonl", [{}])
@@ -251,6 +316,20 @@ def test_every_file_and_segment_of_a_session_goes(segmented, codex) -> None:
     codex()
     _delete(segmented)
     assert _calls(segmented) == ["kid", "s1"]
+    _assert_only_s2_left(segmented)
+
+
+def test_segment_rows_that_return_while_codex_runs_are_cleared(segmented, codex, monkeypatch) -> None:
+    codex()
+    real = codex_store._codex_delete
+
+    def rewrites(command, home, sid):
+        problem = real(command, home, sid)
+        _db(home / "turn_metadata_1.sqlite", "insert or ignore into turns values (3, 'seg')")
+        return problem
+
+    monkeypatch.setattr(codex_store, "_codex_delete", rewrites)
+    _delete(segmented)
     _assert_only_s2_left(segmented)
 
 
