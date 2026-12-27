@@ -152,7 +152,7 @@ def test_provider_exception_sets_error_status(monkeypatch) -> None:
     monkeypatch.setattr("sesh.app.save_bookmarks", lambda bookmarks: None)
     app._delete_session(target)
 
-    assert calls["status"][-1] == "Error deleting session"
+    assert calls["status"][-1] == "Error deleting session: boom"
     assert "/repo" in app.sessions
 
 
