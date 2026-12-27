@@ -1,5 +1,5 @@
 ---
-Status: active
+Status: done
 Type: feature
 Owner: Claude Code
 Branch: feature/export-batch
@@ -58,7 +58,9 @@ one process the same archive takes 14 seconds.
    remove the version pin, the private reader and its cache. Update
    `check_downstream.sh`, which edits the pin. (Done 2026-12-27: byte-identical
    bundles for 7 and 30 days.)
-3. The study, when it is resumed.
+3. The study. (Done 2026-12-27, while still paused: same messages in 2,270 of
+   2,274 sessions. The other four are Codex sessions continued in a second
+   file, where the old reader kept only one of the two.)
 
 ## Validation
 
