@@ -2612,8 +2612,8 @@ class SeshApp(App):
         provider = provider_cls()
         try:
             provider.delete_session(session)
-        except Exception:
-            self._set_status("Error deleting session")
+        except Exception as exc:
+            self._set_status(f"Error deleting session: {exc}")
             return
 
         history_note = ""

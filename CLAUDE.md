@@ -841,7 +841,16 @@ the session is deleted via the provider's `delete_session` method:
     per-file scans")
 -   **Codex**: deletes the session JSONL file (and native child rollouts),
     then drops the root's and children's title entries from
-    `~/.codex/session_index.jsonl` (always, not behind `--history`)
+    `~/.codex/session_index.jsonl` (always, not behind `--history`).
+    Before any of that, `codex_store.delete_from_databases` removes the copy
+    Codex keeps in `~/.codex/*.sqlite`: it runs `codex delete --force <id>`
+    for each id the databases hold (the schema is Codex's own, so sesh does
+    not edit those tables), re-reads them to verify, and clears
+    `turn_metadata_*.sqlite`, which `codex delete` misses (checked against
+    0.180.0). If a copy remains, or `codex` is not on PATH, it raises with the
+    rollout still in place so the delete can be retried. Without databases
+    (older Codex) no process is started. `history.jsonl` stays behind
+    `--history`
 -   **Cursor**: removes the session directory (parent of `store.db`)
 -   **Copilot**: removes the session directory
 -   **pi**: deletes the session JSONL file

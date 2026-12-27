@@ -20,6 +20,7 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
+from sesh.providers.codex_store import delete_from_databases
 
 CODEX_DIR = Path.home() / ".codex" / "sessions"
 
@@ -603,10 +604,17 @@ class CodexProvider(SessionProvider):
 
     def delete_session(self, session: SessionMeta) -> None:
         """Delete a Codex root rollout, its native child rollouts, and its
-        ``session_index.jsonl`` title entries."""
+        ``session_index.jsonl`` title entries, and their copies in Codex's
+        databases.
+
+        The databases go first: if a copy cannot be removed this raises while
+        the rollout is still there, so the session stays listed and the delete
+        can be retried.
+        """
         self._build_index()
         children = self._subagents_by_root.get(session.id, [])
         ids = {session.id} | {child["id"] for child in children}
+        delete_from_databases(self._home_dir, sorted(ids - {session.id}) + [session.id])
         for child in children:
             Path(child["file_path"]).unlink(missing_ok=True)
         if session.source_path:
