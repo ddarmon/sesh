@@ -2689,8 +2689,8 @@ class SeshApp(App):
     def _delete_session(self, session: SessionMeta, include_history: bool = False) -> None:
         try:
             history_note = self._remove_session(session, include_history)
-        except Exception:
-            self._set_status("Error deleting session")
+        except Exception as exc:
+            self._set_status(f"Error deleting session: {exc}")
             return
         self._refresh_after_delete()
         self._set_status(f"Session deleted{history_note}")
