@@ -218,6 +218,8 @@ sesh export <session-id> --format html -o out.html  # self-contained HTML (Markd
 sesh export <session-id> --full           # export with tools + thinking
 sesh export <session-id> --no-agents      # exclude provider-native sub-agent transcripts
 sesh export last -o transcript.md         # export the most recent session to a file
+sesh export <session-id> --summary        # only the user's messages
+sesh export --batch < sessions.jsonl      # many sessions in one run (see below)
 sesh view <session-id>                    # render as HTML + open in the browser
 sesh follow <session-id>                  # live-updating HTML; Ctrl-C to stop
 sesh view last --full                     # view most recent, incl. tools + thinking
@@ -239,6 +241,24 @@ sesh snapshot delete <id> --force          # delete a snapshot
 Run `sesh --help` or `sesh <command> --help` for full details.
 
 ### HTML rendering (Markdown + LaTeX)
+
+To read many sessions from a program, pass them to `sesh export --batch`, one
+JSON object per line, and get one JSON object per line back. It takes seconds
+where one command per session takes minutes.
+
+```bash
+sesh refresh
+sesh sessions --ungrouped --since 2026-12-01 | jq -c '.[]' | sesh export --batch
+```
+
+Each input line needs `provider` and `id`, and can name a `host` in the
+cross-machine view. Each output line has `format` (now 1), those three fields,
+`project_path`, `model`, `timestamp`, `messages` and, if there are any,
+`subagents`. A session that cannot be read has `error` instead, and the rest
+continue. A session stored in several files gets a line for each. The content
+flags of `export` apply; `--include-tool-calls` adds tool calls without their
+results, which are usually most of the text. Check `format`, not the sesh
+version: it changes only if a field changes meaning or goes away.
 
 `sesh export --format html` and the `sesh view` convenience command render
 a session as a **self-contained HTML page** with Markdown, fenced-code

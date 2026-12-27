@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 
@@ -168,15 +168,23 @@ def filter_messages(
     *,
     include_system: bool = False,
     include_tools: bool = False,
+    include_tool_calls: bool = False,
     include_thinking: bool = False,
 ) -> list[Message]:
-    """Filter messages by content_type visibility flags."""
+    """Filter messages by content_type visibility flags.
+
+    ``include_tool_calls`` adds calls without their output, which is most of a
+    tool-heavy session's text; ``include_tools`` adds both.
+    """
     out = []
     for m in messages:
         if m.is_system and not include_system:
             continue
         if m.content_type in ("tool_use", "tool_result") and not include_tools:
-            continue
+            if not include_tool_calls or m.content_type == "tool_result":
+                continue
+            if m.tool_output:  # some providers keep the result on the call
+                m = replace(m, tool_output=None)
         if m.content_type == "thinking" and not include_thinking:
             continue
         out.append(m)

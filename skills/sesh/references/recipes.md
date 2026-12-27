@@ -42,6 +42,23 @@ adds hidden records. Sub-agents are included by default where supported. Tell
 the user which content types the export contains. See "Content visibility
 flags" in SKILL.md.
 
+### Many sessions at once
+
+```bash
+sesh refresh
+sesh sessions --ungrouped --since 2026-12-01 | jq -c '.[]' > /path/to/list.jsonl
+sesh export --batch --no-agents < /path/to/list.jsonl > /path/to/sessions.jsonl
+sesh export --batch --summary < /path/to/list.jsonl > /path/to/user-messages.jsonl
+sesh export --batch --include-tool-calls < /path/to/list.jsonl > /path/to/calls.jsonl
+```
+
+Input lines need `provider` and `id`, plus `host` in aggregation mode when an ID
+is on several hosts. Output is one JSON object per line, in the same order, with
+`messages` and any `subagents`. Check each line for `error`: one bad session does
+not stop the rest or change the exit status. A session stored in several files
+gets a line for each. Programs should check that `format` is 1. The output can
+be large, so save it and inspect it in parts.
+
 For an archived **Claude Code JSONL** that is absent from the index:
 
 ```bash

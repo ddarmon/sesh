@@ -94,6 +94,7 @@ omitted unless requested:
 | Flag                 | Effect                                                        | Accepted by                            |
 | -------------------- | ------------------------------------------------------------- | -------------------------------------- |
 | `--include-tools`    | adds tool calls and tool results                              | `messages`, `export`, `view`, `follow` |
+| `--include-tool-calls` | adds tool calls without their results, which are much larger | `export`                       |
 | `--include-thinking` | adds thinking/reasoning blocks                                | `messages`, `export`, `view`, `follow` |
 | `--full`             | adds tools + thinking (not hidden records)                    | `messages`, `export`, `view`, `follow` |
 | `--include-hidden`   | adds hidden records: the system prompt, provider-injected/system text, local commands | `messages`, `export`, `view`, `follow` |
@@ -112,6 +113,10 @@ skip it by label when only the injected text is wanted. For Claude Code
 from the session's request log: `role: "system"` records (environment, skills
 list, nudges) and `<system-reminder>` blocks placed just before the prompt
 they were sent with. One reminder block can hold the full `CLAUDE.md` text.
+- To read many sessions, pass them to one `sesh export --batch` (see
+  `references/recipes.md`). Do not run a command per session, and never import
+  sesh's Python code or read its cache files, also in programs you write: they
+  change without notice between releases.
 - Query commands generally emit JSON. `export` instead emits the chosen format
   unless `-o` is supplied; `view --no-open` prints an HTML path. Do not assume all
   stdout is JSON.
