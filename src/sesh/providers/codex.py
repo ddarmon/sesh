@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
-import tempfile
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +20,7 @@ from sesh.models import (
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
+from sesh.textio import dump_line, open_exact, open_text, replace_file
 from sesh.providers.codex_store import (
     CodexStoreError,
     delete_session_data,
@@ -85,7 +84,7 @@ def _rewrite_codex_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> bool
     output: list[str] = []
     modified = False
 
-    with open(jsonl_file) as f:
+    with open_exact(jsonl_file) as f:
         for idx, line in enumerate(f):
             stripped = line.strip()
             if not stripped:
@@ -99,6 +98,9 @@ def _rewrite_codex_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> bool
                 if replaced != line:
                     modified = True
                 output.append(replaced)
+                continue
+            if not isinstance(entry, dict):
+                output.append(line)
                 continue
 
             # New format: update cwd in the session_meta first entry.
@@ -157,14 +159,7 @@ def _rewrite_codex_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> bool
     if not modified:
         return False
 
-    fd, tmp = tempfile.mkstemp(dir=str(jsonl_file.parent), suffix=".jsonl.tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.writelines(output)
-        os.replace(tmp, str(jsonl_file))
-    except BaseException:
-        os.unlink(tmp)
-        raise
+    replace_file(jsonl_file, output, ".jsonl.tmp")
     return True
 
 
@@ -263,7 +258,7 @@ def _active_dialogue_metadata(file_path: Path) -> tuple[int, str | None]:
             current = None
 
     try:
-        with open(file_path) as f:
+        with open_text(file_path) as f:
             for entry, payload, prompt in _rollout_entries(f):
                 event_type = payload.get("type") if entry.get("type") == "event_msg" else None
                 if event_type == "task_started":
@@ -403,7 +398,7 @@ class CodexProvider(SessionProvider):
         system_prompt_seen = False
         system_prompt = ""
         try:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 for entry, payload, prompt in _rollout_entries(f):
                     entry_type = entry.get("type", "")
                     ts = _parse_timestamp(entry.get("timestamp", ""))
@@ -778,9 +773,10 @@ class CodexProvider(SessionProvider):
     def _read_session_header(file_path: Path) -> dict | None:
         """Read only a rollout's first-line session metadata payload."""
         try:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 entry = json.loads(f.readline())
-            if entry.get("type") == "session_meta" and isinstance(entry.get("payload"), dict):
+            if (isinstance(entry, dict) and entry.get("type") == "session_meta"
+                    and isinstance(entry.get("payload"), dict)):
                 payload = entry["payload"].copy()
                 payload["_timestamp"] = entry.get("timestamp")
                 return payload
@@ -798,12 +794,14 @@ class CodexProvider(SessionProvider):
     def _parse_session_file(self, file_path: Path) -> dict | None:
         """Parse a Codex JSONL file to extract session metadata."""
         try:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 first_line = f.readline().strip()
                 if not first_line:
                     return None
 
                 first_entry = json.loads(first_line)
+                if not isinstance(first_entry, dict):
+                    return None
 
                 # New format: first line has type=session_meta
                 if first_entry.get("type") == "session_meta":

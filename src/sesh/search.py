@@ -26,6 +26,7 @@ from sesh.providers.opencode import (
     v2_cutoffs as _opencode_v2_cutoffs,
     v2_is_active as _opencode_v2_is_active,
 )
+from sesh.textio import open_text
 
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 CODEX_SESSIONS = Path.home() / ".codex" / "sessions"
@@ -1321,7 +1322,7 @@ def _find_codex_root_rollout(sessions_dir: Path, root_id: str) -> str | None:
 def _read_codex_session_header(file_path: str | Path) -> dict:
     """Return a Codex rollout's authoritative first-line metadata payload."""
     try:
-        with open(file_path) as f:
+        with open_text(file_path) as f:
             first = json.loads(f.readline())
         payload = first.get("payload")
         if first.get("type") == "session_meta" and isinstance(payload, dict):
@@ -1524,7 +1525,7 @@ def _search_one_host(
 
             if not project_path and provider == Provider.PI:
                 try:
-                    with open(file_path) as f:
+                    with open_text(file_path) as f:
                         for raw in f:
                             stripped = raw.strip()
                             if not stripped:

@@ -46,6 +46,7 @@ from sesh.models import (
     filter_messages,
 )
 from sesh.preferences import load_preferences, save_preferences
+from sesh.textio import open_text
 from sesh.transcript_view import TranscriptView
 
 _DATETIME_MIN = datetime.min.replace(tzinfo=timezone.utc)
@@ -2255,7 +2256,7 @@ class SeshApp(App):
         if session.provider == Provider.GEMINI and source.is_file():
             import json
 
-            with open(source) as stream:
+            with open_text(source) as stream:
                 data = json.load(stream)
             if not isinstance(data, dict):
                 raise ValueError("Gemini session is not a JSON object")

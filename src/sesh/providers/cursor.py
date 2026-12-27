@@ -17,6 +17,7 @@ from pathlib import Path
 from sesh.models import Message, MoveReport, Provider, SessionMeta, encode_cursor_path, workspace_uri
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
+from sesh.textio import open_text
 
 CURSOR_CHATS_DIR = Path.home() / ".cursor" / "chats"
 CURSOR_PROJECTS_DIR = Path.home() / ".cursor" / "projects"
@@ -142,11 +143,11 @@ class CursorProvider(SessionProvider):
                 continue
             try:
                 data = json.loads(ws_json.read_text())
-                folder_uri = data.get("folder", "")
-                if folder_uri.startswith("file:///"):
+                folder_uri = data.get("folder") if isinstance(data, dict) else None
+                if isinstance(folder_uri, str) and folder_uri.startswith("file:///"):
                     project_path = folder_uri[len("file://"):]
                     self._workspace_map[project_path] = ws_dir.name
-            except (json.JSONDecodeError, OSError):
+            except (ValueError, OSError):  # ValueError: bad JSON or bad UTF-8
                 continue
         return self._workspace_map
 
@@ -374,7 +375,7 @@ class CursorProvider(SessionProvider):
         try:
             in_user = False
             lines: list[str] = []
-            for line in open(transcript):
+            for line in open_text(transcript):
                 if line.rstrip() == "user:" and not in_user:
                     in_user = True
                     continue
@@ -399,7 +400,7 @@ class CursorProvider(SessionProvider):
         """Count user+assistant turns in a .txt transcript."""
         count = 0
         try:
-            for line in open(transcript):
+            for line in open_text(transcript):
                 if line.rstrip() in ("user:", "assistant:"):
                     count += 1
         except OSError:
@@ -537,7 +538,7 @@ class CursorProvider(SessionProvider):
                     ))
 
         try:
-            for raw_line in open(transcript):
+            for raw_line in open_text(transcript):
                 line = raw_line.rstrip("\n")
                 stripped = line.rstrip()
 
@@ -809,7 +810,7 @@ class CursorProvider(SessionProvider):
                             else str(blob_data)
                         )
                         obj = json.loads(text)
-                        content = obj.get("content", "")
+                        content = obj.get("content", "") if isinstance(obj, dict) else None
                         if isinstance(content, str):
                             m = re.search(r"Workspace Path: ([^\n]+)", content)
                             if m:
