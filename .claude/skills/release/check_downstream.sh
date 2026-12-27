@@ -3,8 +3,8 @@
 #
 #   check_downstream.sh [--from TAG]     (TAG defaults to the newest vX.Y.Z)
 #
-# - pi-pulse calls sesh's private functions and accepts one exact version
-#   (BATCH_VERSION in sources/collect_sesh.py).
+# - pi-pulse reads sessions with `sesh export --batch`. If it cannot, it carries
+#   on without them, so its warning is what shows a failure here.
 # - sesh-panel runs sesh commands. Its own tests replace sesh with a stand-in,
 #   so its real lookup code is run here instead.
 #
@@ -13,7 +13,7 @@
 # folder. That folder is kept only when there is something to look into, and
 # then holds private session text, so delete it afterwards.
 #
-# Exit status: 0 nothing to do, 1 something broke, 3 needs a decision or edit.
+# Exit status: 0 nothing to do, 1 something broke, 3 needs a decision.
 set -uo pipefail
 
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -23,8 +23,7 @@ panel=$siblings/sesh-panel
 from=$(git -C "$repo" tag --sort=-v:refname | head -1)
 [ "${1:-}" = --from ] && from=$2
 
-# Without symlinks: pi-pulse recognizes a sesh virtualenv by its resolved path.
-tmp=$(cd "$(mktemp -d)" && pwd -P)
+tmp=$(mktemp -d)
 status=0
 broke() { echo "BROKEN: $*"; status=1; }
 decide() { echo "TO DO: $*"; [ $status = 1 ] || status=3; }
@@ -52,14 +51,6 @@ if [ -d "$pulse" ]; then
     for side in old new; do
         mkdir "$tmp/$side/pulse"
         git -C "$pulse" archive HEAD | tar -x -C "$tmp/$side/pulse"
-        python3 - "$tmp/$side/pulse/sources/collect_sesh.py" "$(cat "$tmp/$side.version")" <<'PY' || { broke "pi-pulse has no BATCH_VERSION line"; finish; }
-import re, sys
-from pathlib import Path
-path = Path(sys.argv[1])
-text, count = re.subn(r"(?m)^BATCH_VERSION = .*", f'BATCH_VERSION = "{sys.argv[2]}"', path.read_text())
-path.write_text(text)
-sys.exit(count != 1)
-PY
     done
     (cd "$tmp/new/pulse" && PATH=$tmp/new/bin:$PATH \
         uv run --no-project python -m unittest tests.test_collect_sesh) >"$tmp/pulse-tests" 2>&1 &
@@ -124,9 +115,9 @@ if [ -d "$pulse" ]; then
         ran=1
         wait $run_old || ran=0
         wait $run_new || ran=0
-        grep -q "sesh $old batch" "$tmp/old.err" && grep -q "sesh $new batch" "$tmp/new.err" || ran=0
+        grep -q "session history is unavailable" "$tmp/old.err" "$tmp/new.err" && ran=0
         if [ $ran = 0 ]; then
-            broke "pi-pulse on its real archive:"; tail -n 5 "$tmp/old.err" "$tmp/new.err"
+            broke "pi-pulse on its real archive:"; grep -hE "unavailable|Error" "$tmp/old.err" "$tmp/new.err"
         else
             python3 - "$tmp/old.md" "$tmp/new.md" <<'PY'
 import re, sys
@@ -161,8 +152,6 @@ PY
     else
         decide "pi-pulse has no archive configured here, so real sessions were not compared"
     fi
-    pin=$(sed -n 's/^BATCH_VERSION = "\(.*\)"/\1/p' "$pulse/sources/collect_sesh.py")
-    [ "$pin" = "$new" ] || decide "pi-pulse accepts sesh $pin; change BATCH_VERSION to $new"
 else
     echo "skipped: no pi-pulse checkout in $siblings"
 fi

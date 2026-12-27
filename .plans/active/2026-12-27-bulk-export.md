@@ -52,10 +52,12 @@ one process the same archive takes 14 seconds.
 ## Rollout order
 
 1. This command, tests and docs; release v0.29.0. Then update the installed
-   `sesh` skill, which must not name the option before it exists.
+   `sesh` skill, which must not name the option before it exists. (Done
+   2026-12-27.)
 2. pi-pulse: compare old and new output on the real archive, then switch and
    remove the version pin, the private reader and its cache. Update
-   `check_downstream.sh`, which edits the pin.
+   `check_downstream.sh`, which edits the pin. (Done 2026-12-27: byte-identical
+   bundles for 7 and 30 days.)
 3. The study, when it is resumed.
 
 ## Validation

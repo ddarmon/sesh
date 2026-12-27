@@ -46,10 +46,8 @@ Show: last tag, the new version, the bump type + why (e.g. "minor — range
 contains [FEATURE]"), and the commit list grouped by prefix. **Wait for the
 user to confirm** before changing anything.
 
-Say that the confirmation also covers what a release needs afterwards: if
-pi-pulse has to accept the new version, a pull request there and its merge
-(steps 6 and 9), and installing the release on this machine and the others
-that have a checkout (step 9).
+Say that the confirmation also covers installing the release on this machine
+and the others that have a checkout (step 9).
 
 ## 4. Bump version files and refresh the lock (keep in sync)
 
@@ -74,8 +72,8 @@ Abort the release (revert the version edits) if anything fails.
 
 ## 6. Check the programs that use sesh
 
-pi-pulse calls sesh's private functions and accepts one exact version;
-sesh-panel runs its commands. Try both with the new code, before tagging:
+pi-pulse reads sessions with `sesh export --batch`, and sesh-panel runs other
+commands. Try both with the new code, before tagging:
 
 ```bash
 .claude/skills/release/check_downstream.sh
@@ -92,15 +90,9 @@ checkout is reported and skipped; that is fine.
   the other project in a pull request there and run the check again.
 - **`explain each difference`**: compare `old.md` with `new.md` in the folder
   it names, and match every kind of difference to a change in this release.
-  If one is unexplained, or sessions are missing, stop and ask the user. Do
-  not update the version in pi-pulse to get past it. The folder holds
+  If one is unexplained, or sessions are missing, stop and ask the user. The folder holds
   private session text: quote none of it in a commit or pull request, and
   delete it when done.
-- **`change BATCH_VERSION`**: once nothing is broken and the differences are
-  explained, change it in a separate worktree of pi-pulse, along with the
-  version in its `README.md` and in the collector's docstring. Open a
-  `[CHORE]` pull request there and leave it unmerged until step 9: merged
-  early, it would refuse the sesh that is still installed.
 
 ## 7. Commit, push, tag
 
@@ -127,14 +119,13 @@ Bug fixes / Chores), then:
 gh release create vX.Y.Z --title vX.Y.Z --notes "<grouped changelog>"
 ```
 
-## 9. Update pi-pulse and every machine
+## 9. Update every machine
 
-Do these together, so that pi-pulse does not run with a version it refuses.
-If its `pulse.sh` is running (`pgrep -f pulse.sh`), wait for it to finish.
+If pi-pulse's `pulse.sh` is running (`pgrep -f pulse.sh`), wait for it to
+finish. If step 6 needed a pull request in pi-pulse or sesh-panel, merge it
+together with the install, so that neither runs with a sesh it does not fit.
 
-1. Merge the pi-pulse pull request from step 6, if there is one, and
-   fast-forward its checkout.
-2. Install the release here and over ssh on the machines in `~/.ssh/config`
+1. Install the release here and over ssh on the machines in `~/.ssh/config`
    that have a checkout. Add `--dry-run` to see what it would do.
 
     ```bash
@@ -143,8 +134,7 @@ If its `pulse.sh` is running (`pgrep -f pulse.sh`), wait for it to finish.
 
     `NOT UPDATED` means that a machine was left as it was. Report it; do not
     discard changes or switch branches there without asking.
-3. In the pi-pulse checkout, run its collector tests with the installed sesh.
-   They fail if the versions disagree.
+2. In the pi-pulse checkout, run its collector tests with the installed sesh.
 
     ```bash
     uv run python -m unittest tests.test_collect_sesh
