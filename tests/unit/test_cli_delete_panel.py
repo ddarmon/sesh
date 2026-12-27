@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -57,7 +58,7 @@ def paths(root):
 def test_any_member_deletes_the_panel(panel, capsys, member):
     root, _, removed = panel
     run(member)
-    assert removed == ["p", "x"]
+    assert removed == ["x", "p"]
     assert not any(p.exists() for p in paths(root))
     out = json.loads(capsys.readouterr().out)["deleted_panel"]
     assert out["panel_id"] == "p" and out["skipped"] == ["agy"]
@@ -86,7 +87,7 @@ def test_prompt_names_the_panel(panel, monkeypatch, answer):
         assert removed == []
     else:
         run("p", force=False)
-        assert removed == ["p", "x"]
+        assert removed == ["x", "p"]
     assert "whole panel" in prompts[0] and "codex" in prompts[0]
 
 
@@ -99,3 +100,45 @@ def test_busy_panel_is_kept(panel, capsys):
         run("p")
     assert removed == [] and all(p.exists() for p in paths(root))
     assert "busy" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ending", ["released", "never", "ctrl-c"])
+def test_a_loaded_codex_member_is_waited_for_before_anything_is_deleted(
+    panel, monkeypatch, capsys, ending
+):
+    from sesh.providers.codex_store import CodexSessionLoaded
+
+    root, _, removed = panel
+    now = [0]
+
+    def loaded():
+        return ending != "released" or now[0] < 3
+
+    class Loaded(CodexSessionLoaded):
+        def still_loaded(self):
+            return loaded()
+
+    class FakeCodex:
+        def delete_session(self, session):
+            if loaded():
+                raise Loaded("Codex still has this session loaded.", root, [session.id])
+            removed.append(session.id)
+
+    def sleep(seconds):
+        assert removed == []
+        if ending == "ctrl-c":
+            raise KeyboardInterrupt
+        now[0] += seconds
+
+    monkeypatch.setattr("sesh.providers.codex.CodexProvider", FakeCodex)
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    if ending == "released":
+        run("p")
+        assert removed == ["x", "p"]
+        return
+    with pytest.raises(SystemExit) as exc:
+        run("p")
+    assert exc.value.code == 1
+    assert removed == [] and all(p.exists() for p in paths(root))
+    expected = "Nothing was deleted" if ending == "ctrl-c" else "Sessions deleted: none"
+    assert expected in capsys.readouterr().err

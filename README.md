@@ -736,9 +736,11 @@ show each session. Provider and project text filters in the tree show the
 matching originals. On a local grouped row, press `d` to confirm deletion of
 the listed sessions, their provider-managed children, saved panel conversation
 and membership files. Unindexed members are identified and skipped. Close
-native clients first. A running panel blocks deletion. Provider deletion is
-sequential and cannot be rolled back. A failure leaves earlier deletions in
-effect. Prompt history cleanup is a separate checkbox. The cross-machine
+native clients first. A running panel blocks deletion. The Codex session is
+deleted first, because Codex can still have it loaded for about a minute after
+it is closed: `sesh delete` waits for that, and the TUI asks you to try again,
+with nothing deleted. Provider deletion is sequential and cannot be rolled
+back. A later failure leaves earlier deletions in effect. Prompt history cleanup is a separate checkbox. The cross-machine
 view remains read-only. Press `g` before deleting just one member.
 
 Press `g` before searching to see individual hits.

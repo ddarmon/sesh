@@ -1200,10 +1200,11 @@ def _delete_panel(args, session, index: dict, providers_map: dict) -> None:
 
     removed: list[str] = []
     history: dict = {}
+    delete = _patient_delete()
 
     def remove(item) -> None:
         provider = providers_map[item.provider]
-        provider.delete_session(item)
+        delete(provider, item)
         removed.append(item.provider.value)
         remove_view(item.id)
         if with_history:
@@ -1216,6 +1217,10 @@ def _delete_panel(args, session, index: dict, providers_map: dict) -> None:
         if plan(index) != (group, found):
             raise ValueError("Panel changed. Run the command again")
         delete_panel(group, found, remove)
+    except _WaitCancelled:
+        # Codex goes first, so nothing else was deleted before the wait.
+        print("Cancelled. Nothing was deleted.", file=sys.stderr)
+        raise SystemExit(1) from None
     except Exception as exc:
         done = ", ".join(removed) or "none"
         print(f"Delete stopped: {exc}. Sessions deleted: {done}", file=sys.stderr)

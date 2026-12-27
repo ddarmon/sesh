@@ -9,7 +9,8 @@ from sesh.models import Provider, SessionMeta
 
 
 @pytest.mark.parametrize(
-    "mode", ["success", "cancel", "changed", "busy", "failure", "aggregate"]
+    "mode",
+    ["success", "cancel", "changed", "busy", "loaded", "failure", "aggregate"],
 )
 def test_delete_panel(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("SESH_PANEL_HOME", str(tmp_path))
@@ -44,7 +45,7 @@ def test_delete_panel(tmp_path, monkeypatch, mode):
 
     def remove(item, history):
         assert not history
-        if mode == "failure" and item == b:
+        if item == {"loaded": b, "failure": a}.get(mode):
             raise OSError("failure")
         removed.append(item)
         return ""
@@ -65,6 +66,6 @@ def test_delete_panel(tmp_path, monkeypatch, mode):
         files[2].write_text(json.dumps(state))
         confirm(mode != "cancel")
     assert removed == (
-        [a, b] if mode == "success" else [a] if mode == "failure" else []
+        [b, a] if mode == "success" else [b] if mode == "failure" else []
     )
     assert all(f.exists() == (mode != "success") for f in files)

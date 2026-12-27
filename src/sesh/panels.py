@@ -150,7 +150,9 @@ def delete_panel(group, found, remove):
         for provider, item in found.items():
             if item.host is not None or item.id != group["members"].get(provider) or item.provider.value != provider:
                 raise ValueError("Member changed")
-        for item in found.values():
+        # Codex first: it refuses a session it still has loaded, and by then
+        # no other member may be gone.
+        for _, item in sorted(found.items(), key=lambda member: member[0] != "codex"):
             remove(item)
         if copy and copy != manifest:
             copy.unlink(missing_ok=True)
