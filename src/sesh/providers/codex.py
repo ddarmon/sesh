@@ -20,7 +20,7 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
-from sesh.providers.codex_store import delete_session_data
+from sesh.providers.codex_store import delete_session_data, find_rollouts, recover_rollouts
 
 CODEX_DIR = Path.home() / ".codex" / "sessions"
 
@@ -610,12 +610,14 @@ class CodexProvider(SessionProvider):
         If a database copy cannot be removed this raises with the rollouts in
         place, so the session stays listed and the delete can be retried.
         """
+        self._index = None  # list the files afresh, after any recovery
         self._build_index()
-        rollouts: dict[str, list[Path]] = {session.id: []}
-        if session.source_path:
-            rollouts[session.id].append(Path(session.source_path))
-        for child in self._subagents_by_root.get(session.id, []):
-            rollouts.setdefault(child["id"], []).append(Path(child["file_path"]))
+        children = self._subagents_by_root.get(session.id, [])
+        rollouts = find_rollouts(self._codex_dir, [session.id, *(c["id"] for c in children)])
+        known = [(session.id, session.source_path)] if session.source_path else []
+        for sid, path in known + [(c["id"], c["file_path"]) for c in children]:
+            if Path(path) not in rollouts[sid]:
+                rollouts[sid].append(Path(path))
         delete_session_data(self._home_dir, session.id, rollouts)
         self._index = None
         self._subagents_by_root = {}
@@ -676,6 +678,8 @@ class CodexProvider(SessionProvider):
         self._index = {}
         self._subagents_by_root = {}
         codex_dir = self._codex_dir
+        if self.host is None and self._home_dir.is_dir():
+            recover_rollouts(self._home_dir)
         if not codex_dir.is_dir():
             return self._index
 

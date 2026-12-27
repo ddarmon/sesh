@@ -707,6 +707,14 @@ def test_cmd_delete_ambiguous(monkeypatch, capsys) -> None:
     assert "multiple providers" in capsys.readouterr().err
 
 
+def test_cmd_delete_session_split_over_two_files(monkeypatch, capsys) -> None:
+    """Two index entries for one Codex session are not an ambiguity."""
+    index = {"sessions": [_session_dict(id="s1", provider=Provider.CODEX) for _ in range(2)]}
+    monkeypatch.setattr(cli, "_refresh_index", lambda *a, **k: index)
+    cli.cmd_delete(_ns(session_id="s1", provider=None, force=True, dry_run=True))
+    assert json.loads(capsys.readouterr().out)["would_delete"]["session_id"] == "s1"
+
+
 def test_cmd_delete_ambiguous_resolved_by_provider(monkeypatch, capsys) -> None:
     """--provider disambiguates when same ID exists in multiple providers."""
     import sesh.providers.claude as claude_mod

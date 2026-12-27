@@ -28,8 +28,9 @@ with open(home / "calls", "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\\n")
 assert sys.argv[1:3] == ["delete", "--force"]
 sid = sys.argv[3]
-for path in home.glob("sessions/**/*-" + sid + ".jsonl"):
-    path.unlink()
+for pattern in ("sessions/**/*-" + sid + ".jsonl", "sessions/**/*-" + sid + "_*.jsonl"):
+    for path in home.glob(pattern):
+        path.unlink()
 if sid in {fail!r}:
     sys.exit("Error: database is locked")
 for name, table, column in (("state_5", "threads", "id"), ("thread_history_1", "thread_items", "thread_id"),
@@ -195,15 +196,77 @@ def test_ctrl_c_puts_the_rollouts_back(home, codex, monkeypatch) -> None:
     _assert_kept(home)
 
 
-def test_the_next_delete_recovers_a_killed_one(home, codex) -> None:
-    codex()
+def _set_aside_by_a_killed_delete(home: Path, *sids: str) -> None:
     done = subprocess.Popen([sys.executable, "-c", ""])
     done.wait()
-    for pid, name in ((done.pid, "dead"), (os.getpid(), "alive")):
-        write_jsonl(home / f"sesh-delete-{pid}-x" / "sessions" / "2026" / f"rollout-{name}.jsonl", [{}])
+    folder = home / f"sesh-delete-{done.pid}-x" / "sessions" / "2026"
+    folder.mkdir(parents=True)
+    for sid in sids:
+        shutil.move(home / "sessions" / "2026" / f"rollout-{sid}.jsonl", folder)
+
+
+@pytest.mark.parametrize("gone", [["kid"], ["kid", "s1"]])
+def test_repeating_a_killed_delete_finishes_it(home, codex, gone) -> None:
+    codex()
+    _set_aside_by_a_killed_delete(home, *gone)
     _delete(home)
-    assert _rollouts(home) == ["dead", "s2"]
-    assert [p.name for p in home.glob("sesh-delete-*")] == [f"sesh-delete-{os.getpid()}-x"]
+    _assert_only_s2_left(home)
+
+
+def test_discovery_lists_a_session_whose_delete_was_killed(home, codex) -> None:
+    _set_aside_by_a_killed_delete(home, "kid", "s1")
+    provider = CodexProvider()
+    assert [s.id for s in provider.get_sessions("/p") if s.id == "s1"] == ["s1"]
+    _assert_kept(home)
+
+
+def test_a_running_delete_is_not_recovered(home, codex) -> None:
+    folder = home / f"sesh-delete-{os.getpid()}-x"
+    write_jsonl(folder / "sessions" / "2026" / "rollout-busy.jsonl", [{}])
+    codex()
+    _delete(home)
+    assert _rollouts(home) == ["s2"]
+    assert folder.exists()
+
+
+def test_a_failure_to_put_back_names_the_folder(home, codex, monkeypatch) -> None:
+    codex(fail=["kid"])
+    monkeypatch.setattr(codex_store.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(CodexStoreError, match="denied.*They are in .*sesh-delete-"):
+        _delete(home)
+    assert list(home.glob("sesh-delete-*/sessions/2026/rollout-kid.jsonl"))
+
+
+@pytest.fixture
+def segmented(home: Path) -> Path:
+    """s1 continues in a second file, whose rows Codex keeps under `seg`."""
+    folder = home / "sessions" / "2026"
+    shutil.copy(folder / "rollout-s1.jsonl", folder / "rollout-t2-s1_seg.jsonl")
+    _db(home / "turn_metadata_1.sqlite", "insert into turns values (3, 'seg')",
+        "insert into facts values (3, 'secret')")
+    return home
+
+
+def test_every_file_and_segment_of_a_session_goes(segmented, codex) -> None:
+    codex()
+    _delete(segmented)
+    assert _calls(segmented) == ["kid", "s1"]
+    _assert_only_s2_left(segmented)
+
+
+def test_a_failure_keeps_every_file_of_a_session(segmented, codex) -> None:
+    codex(fail=["s1"])
+    with pytest.raises(CodexStoreError):
+        _delete(segmented)
+    assert _rollouts(segmented) == ["kid", "s1", "s2", "t2-s1_seg"]
+
+
+def test_text_left_under_a_segment_is_reported(segmented, codex) -> None:
+    codex()
+    _db(segmented / "thread_history_1.sqlite", "insert into thread_items values ('seg', 'secret')")
+    with pytest.raises(CodexStoreError, match="still stored: seg in .*thread_history_1"):
+        _delete(segmented)
+    assert "t2-s1_seg" in _rollouts(segmented)
 
 
 @pytest.mark.parametrize("open_id", ["s1", "kid"])
@@ -225,6 +288,7 @@ def test_a_missing_command_keeps_the_session(home, codex) -> None:
     with pytest.raises(CodexStoreError, match="not on PATH"):
         _delete(home)
     _assert_kept(home)
+    assert "s1" in _rows(home / "turn_metadata_1.sqlite", "select rollout from turns")
 
 
 def test_spawned_children_known_only_to_the_database(home, codex) -> None:

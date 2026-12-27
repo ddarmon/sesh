@@ -851,7 +851,10 @@ the session is deleted via the provider's `delete_session` method:
     older generations. **`codex delete` unlinks the rollout before it clears
     the databases**, so the rollouts are first hard-linked into
     `~/.codex/sesh-delete-{pid}-*/` and put back if anything fails; the next
-    Codex delete recovers a folder left by a killed process. A session (or
+    discovery (`recover_rollouts`, before files are listed) recovers a folder
+    left by a killed process. A session continued in a second file
+    (`rollout-{time}-{id}_{segment}.jsonl`) loses all its files, and its
+    segment ids are cleared and checked too. A session (or
     child) a running Codex holds open (flock on `thread-writer-locks/{id}.lock`)
     is refused before anything is touched. Without databases (older Codex) no
     process is started. SQLite does not zero freed pages, so deleted text can

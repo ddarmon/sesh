@@ -95,21 +95,24 @@ def _has_columns(conn: sqlite3.Connection, table: str, *columns: str) -> bool:
     return found.issuperset(columns)
 
 
-def stored_ids(home: Path, ids: Iterable[str]) -> tuple[set[str], bool]:
-    """Which of these session ids Codex's databases still hold, and whether
-    that can be told: False when a current one has a layout sesh does not know."""
+def stored_ids(
+    home: Path, ids: Iterable[str], current_only: bool = False
+) -> tuple[dict[str, Path], bool]:
+    """Which of these session ids Codex's databases still hold (with one that
+    does), and whether that can be told: False when a current database has a
+    layout sesh does not know."""
     ids = list(ids)
-    held: set[str] = set()
+    held: dict[str, Path] = {}
     known = True
     for name, table, column in _COPIES:
         for paths in _generations(home, name):
-            for path in paths:
+            for path in paths[:1] if current_only else paths:
                 with _database(path) as conn:
                     if not _has_columns(conn, table, column):
                         known = known and path != paths[0]
                         continue
                     held.update(
-                        sid for sid in ids if conn.execute(
+                        (sid, path) for sid in ids if conn.execute(
                             f'SELECT 1 FROM "{table}" WHERE "{column}" = ? LIMIT 1', (sid,)
                         ).fetchone()
                     )
@@ -165,6 +168,23 @@ def _clear_leftovers(home: Path, ids: list[str]) -> None:
 # -- rollouts ----------------------------------------------------------------
 
 
+def segment_id(rollout: Path) -> str | None:
+    """The second id in ``rollout-<time>-<session id>_<segment id>.jsonl``."""
+    _, _, segment = rollout.stem.rpartition("_")
+    return segment if segment != rollout.stem and segment else None
+
+
+def find_rollouts(sessions: Path, ids: Iterable[str]) -> dict[str, list[Path]]:
+    """Every rollout file of these sessions, by the id in its name."""
+    found: dict[str, list[Path]] = {sid: [] for sid in ids}
+    for path in sessions.rglob("rollout-*.jsonl"):
+        name = path.stem.rpartition("_")[0] or path.stem
+        for sid in found:
+            if name.endswith(f"-{sid}"):
+                found[sid].append(path)
+    return found
+
+
 def _open_elsewhere(home: Path, ids: Iterable[str]) -> list[str]:
     """The sessions a running Codex holds open (it keeps an flock on each)."""
     try:
@@ -186,17 +206,37 @@ def _open_elsewhere(home: Path, ids: Iterable[str]) -> list[str]:
     return held
 
 
+def _remove_tree(folder: Path) -> None:
+    while folder.exists():
+        try:
+            shutil.rmtree(folder)
+        except FileNotFoundError:  # another sesh is removing it too
+            continue
+
+
 def _put_back(home: Path, aside: Path) -> None:
-    for saved in [p for p in aside.rglob("*") if p.is_file()]:
-        original = home / saved.relative_to(aside)
-        if not original.exists():
-            original.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(saved, original)
-    shutil.rmtree(aside)
+    try:
+        for saved in [p for p in aside.rglob("*") if p.is_file()]:
+            original = home / saved.relative_to(aside)
+            if not original.exists():
+                original.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.replace(saved, original)
+                except FileNotFoundError:  # another sesh put it back first
+                    continue
+        _remove_tree(aside)
+    except OSError as exc:
+        raise CodexStoreError(
+            f"the session's rollouts could not be put back ({exc}). They are in {aside}."
+        ) from exc
 
 
-def _recover(home: Path) -> None:
-    """Put back what a killed delete had set aside, so it is listed again."""
+def recover_rollouts(home: Path) -> None:
+    """Put back what a killed delete had set aside, so it is listed again.
+
+    Must run before the rollouts are listed: a sub-agent put back afterward
+    would be missed by the delete that lists them.
+    """
     if os.name == "nt":  # os.kill(pid, 0) is not a harmless probe there
         return
     for aside in home.glob(f"{ASIDE_PREFIX}*"):
@@ -228,7 +268,7 @@ def _kept_until_done(home: Path, rollouts: Iterable[Path]) -> Iterator[None]:
     except BaseException:
         _put_back(home, aside)
         raise
-    shutil.rmtree(aside)
+    _remove_tree(aside)
 
 
 # -- delete ------------------------------------------------------------------
@@ -258,13 +298,14 @@ def _codex_delete(codex: str, home: Path, sid: str) -> str:
 def delete_session_data(home: Path, root: str, rollouts: dict[str, list[Path]]) -> None:
     """Delete a session and its sub-agents from the databases and the disk.
 
+    Call ``recover_rollouts`` before listing the rollouts.
+
     ``rollouts`` maps each session id (root and sub-agents) to its files.
     Raises ``CodexStoreError`` if anything is left in the databases; the
     rollouts are then still in place, so the same delete can be retried.
     """
     if not home.is_dir():
         return
-    _recover(home)
     ids = sorted((set(rollouts) | _spawned(home, [*rollouts, root])) - {root}) + [root]
     if busy := _open_elsewhere(home, ids):
         raise CodexStoreError(
@@ -272,16 +313,21 @@ def delete_session_data(home: Path, root: str, rollouts: dict[str, list[Path]]) 
             if root in busy else
             f"its sub-agent {busy[0]} is still running in Codex. Nothing was deleted."
         )
+    held, known = stored_ids(home, ids, current_only=True)
+    codex = shutil.which("codex")
+    if codex is None and (held or not known):
+        raise CodexStoreError(
+            "Codex's databases hold a copy of this session, and removing it "
+            "needs the `codex` command, which is not on PATH. Nothing was deleted."
+        )
     files = [path for paths in rollouts.values() for path in paths]
+    # Codex continues some sessions in a second file and files that part's
+    # rows under the segment's own id, which `codex delete` does not accept.
+    all_ids = ids + sorted({seg for path in files if (seg := segment_id(path))} - set(ids))
     with _kept_until_done(home, files):
-        _clear_leftovers(home, ids)
-        held, known = stored_ids(home, ids)
-        codex = shutil.which("codex")
-        if codex is None and (held or not known):
-            raise CodexStoreError(
-                "Codex's databases hold a copy of this session, and removing it "
-                "needs the `codex` command, which is not on PATH. The session was kept."
-            )
+        # Before, because a failure here is then found while nothing is lost;
+        # after, because Codex does not always leave a segment's rows cleared.
+        _clear_leftovers(home, all_ids)
         for sid in ids:
             if known and sid not in held:
                 continue
@@ -291,13 +337,14 @@ def delete_session_data(home: Path, root: str, rollouts: dict[str, list[Path]]) 
             left, known = stored_ids(home, [sid])
             if left or (problem and not known):
                 raise CodexStoreError(
-                    f"`codex delete --force {sid}` left it in Codex's databases "
+                    f"`codex delete --force {sid}` did not remove it from "
+                    f"{left.get(sid, 'its databases')} "
                     f"({problem or 'it reported success'}). The session was kept."
                 )
-        left, _ = stored_ids(home, ids)
+        _clear_leftovers(home, all_ids)
+        left, _ = stored_ids(home, all_ids)
         if left:
-            raise CodexStoreError(
-                f"Codex's databases still hold {', '.join(sorted(left))}. The session was kept."
-            )
+            where = ", ".join(f"{sid} in {path}" for sid, path in sorted(left.items()))
+            raise CodexStoreError(f"still stored: {where}. The session was kept.")
         for path in files:
             path.unlink(missing_ok=True)

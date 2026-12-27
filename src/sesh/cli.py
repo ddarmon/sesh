@@ -1081,8 +1081,9 @@ def cmd_delete(args: argparse.Namespace) -> None:
 
     matches = _resolve_session_matches(index, args.session_id, args.provider)
 
-    if len(matches) > 1:
-        providers = ", ".join(sorted(set(m["provider"] for m in matches)))
+    # Codex can split one session over several files, each with an index entry.
+    providers = ", ".join(sorted(set(m["provider"] for m in matches)))
+    if "," in providers:
         print(
             f"Session '{args.session_id}' exists in multiple providers: {providers}. "
             "Use --provider to disambiguate.",
