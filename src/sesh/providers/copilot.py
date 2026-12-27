@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import tempfile
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +18,7 @@ from sesh.models import (
 )
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
+from sesh.textio import open_exact, open_text, replace_file, skips_damaged_file
 
 COPILOT_DIR = Path.home() / ".copilot" / "session-state"
 
@@ -28,7 +27,7 @@ def _parse_workspace_yaml(path: Path) -> dict[str, str]:
     """Parse a flat key-value workspace.yaml without PyYAML."""
     result: dict[str, str] = {}
     try:
-        with open(path) as f:
+        with open_text(path) as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#"):
@@ -148,7 +147,7 @@ class CopilotProvider(SessionProvider):
         last_system: str | None = None
 
         try:
-            with open(events_file) as f:
+            with open_text(events_file) as f:
                 for line in f:
                     line = line.strip()
                     if not line:
@@ -156,6 +155,8 @@ class CopilotProvider(SessionProvider):
                     try:
                         event = json.loads(line)
                     except json.JSONDecodeError:
+                        continue
+                    if not isinstance(event, dict):
                         continue
 
                     etype = event.get("type", "")
@@ -280,7 +281,7 @@ class CopilotProvider(SessionProvider):
 
                 # Rewrite the workspace.yaml with updated cwd
                 lines: list[str] = []
-                with open(yaml_path) as f:
+                with open_exact(yaml_path) as f:
                     for ln in f:
                         stripped = ln.strip()
                         colon = stripped.find(":")
@@ -289,17 +290,8 @@ class CopilotProvider(SessionProvider):
                         else:
                             lines.append(ln)
 
-                fd, tmp = tempfile.mkstemp(
-                    dir=str(session_dir), suffix=".yaml.tmp"
-                )
-                try:
-                    with os.fdopen(fd, "w") as f:
-                        f.writelines(lines)
-                    os.replace(tmp, str(yaml_path))
-                    files_modified += 1
-                except BaseException:
-                    os.unlink(tmp)
-                    raise
+                replace_file(yaml_path, lines, ".yaml.tmp")
+                files_modified += 1
 
         except OSError as exc:
             return MoveReport(
@@ -383,6 +375,7 @@ class CopilotProvider(SessionProvider):
 
         return self._index
 
+    @skips_damaged_file
     def _parse_session_dir(self, session_dir: Path) -> dict | None:
         """Parse a Copilot session directory to extract metadata."""
         yaml_path = session_dir / "workspace.yaml"
@@ -409,7 +402,7 @@ class CopilotProvider(SessionProvider):
 
         if events_file.is_file():
             try:
-                with open(events_file) as f:
+                with open_text(events_file) as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -417,6 +410,8 @@ class CopilotProvider(SessionProvider):
                         try:
                             event = json.loads(line)
                         except json.JSONDecodeError:
+                            continue
+                        if not isinstance(event, dict):
                             continue
 
                         etype = event.get("type", "")

@@ -715,6 +715,21 @@ Do not build one per session. A provider's message loader that skips something
 it cannot read must call `sesh.read_errors.note`, or batch export reports an
 unreadable session as an empty one. See `.plans/active/2026-12-27-bulk-export.md`.
 
+## Damaged transcripts
+
+One damaged file must not hide other sessions. Open transcripts with
+`sesh.textio`: `open_text` to show or index a file (bad UTF-8 becomes U+FFFD),
+and `open_exact` with `replace_file` to rewrite one, which keeps every byte.
+Never write back what `open_text` returned. A JSONL line may be valid JSON but
+not an object, so check with `isinstance(entry, dict)`. A rewrite of a record
+must serialize it with `dump_line`, not `json.dumps`.
+
+A function that indexes one file is wrapped in `skips_damaged_file`, so anything
+unexpected costs that file and prints a warning. Claude files are indexed a
+project at a time, and there it costs the project. What gets past both loses the
+rest of the provider, and `_run_discovery` prints that too. The TUI does not show
+these warnings; `sesh refresh` does.
+
 ## HTML rendering (`export --format html` + `view`)
 
 `sesh export --format html` and the `sesh view <id>` convenience

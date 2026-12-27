@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
-import tempfile
+import sys
 from collections import defaultdict
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -26,6 +25,7 @@ from sesh.models import (
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
+from sesh.textio import dump_line, open_exact, open_text, replace_file
 from sesh.providers.claude_requests import InjectedMessage, RequestLog
 from sesh.providers.history import active_ancestor_ids
 
@@ -521,7 +521,7 @@ def _claude_active_ids(files: list[Path], session_id: str) -> set[str] | None:
     response_id_by_uuid: dict[str, str] = {}
     try:
         for file_path in files:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 for line in f:
                     try:
                         entry = json.loads(line)
@@ -729,15 +729,17 @@ def _extract_project_path(project_name: str, project_dir: Path) -> str:
         if jsonl_file.name.startswith("agent-"):
             continue
         try:
-            with open(jsonl_file) as f:
+            with open_text(jsonl_file) as f:
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
                     try:
                         entry = json.loads(line)
+                        if not isinstance(entry, dict):
+                            continue
                         cwd = entry.get("cwd")
-                        if cwd:
+                        if cwd and isinstance(cwd, str):
                             cwd_counts[cwd] = cwd_counts.get(cwd, 0) + 1
                             ts = entry.get("timestamp")
                             if ts:
@@ -809,7 +811,7 @@ def load_loose_session(path: Path) -> tuple[SessionMeta, list[Message]]:
     commands: list[str] = []
 
     try:
-        with open(path) as f:
+        with open_text(path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -817,6 +819,8 @@ def load_loose_session(path: Path) -> tuple[SessionMeta, list[Message]]:
                 try:
                     entry = json.loads(line)
                 except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict):
                     continue
 
                 sid = entry.get("sessionId")
@@ -913,7 +917,7 @@ def _rewrite_cwd_in_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> boo
     output: list[str] = []
     modified = False
 
-    with open(jsonl_file) as f:
+    with open_exact(jsonl_file) as f:
         for line in f:
             stripped = line.strip()
             if not stripped:
@@ -925,23 +929,16 @@ def _rewrite_cwd_in_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> boo
                 output.append(line)
                 continue
 
-            if entry.get("cwd") == old_path:
+            if isinstance(entry, dict) and entry.get("cwd") == old_path:
                 entry["cwd"] = new_path
-                line = json.dumps(entry) + "\n"
+                line = dump_line(entry, line)
                 modified = True
             output.append(line)
 
     if not modified:
         return False
 
-    fd, tmp = tempfile.mkstemp(dir=str(jsonl_file.parent), suffix=".jsonl.tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.writelines(output)
-        os.replace(tmp, str(jsonl_file))
-    except BaseException:
-        os.unlink(tmp)
-        raise
+    replace_file(jsonl_file, output, ".jsonl.tmp")
     return True
 
 
@@ -959,7 +956,7 @@ def _read_agent_sidecar(agent_file: Path) -> dict | None:
     """
     sidecar = agent_file.parent / (agent_file.stem + ".meta.json")
     try:
-        with open(sidecar) as f:
+        with open_text(sidecar) as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
@@ -1085,7 +1082,7 @@ def _probe_agent_session_id(
     window. Returns ``None`` on OSError.
     """
     try:
-        with open(agent_file) as f:
+        with open_text(agent_file) as f:
             records = 0
             for i, line in enumerate(f):
                 if i >= max_lines or records >= max_records:
@@ -1134,7 +1131,7 @@ def _parse_agent_file(agent_file: Path) -> tuple[dict, list[Message]] | None:
     pending_command: Message | None = None
 
     try:
-        with open(agent_file) as f:
+        with open_text(agent_file) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -1293,12 +1290,16 @@ class ClaudeProvider(SessionProvider):
             cached = cached_paths.get(project_name)
             if cached and cached.get("mtime") == dir_mtime:
                 project_path = cached["path"]
-            elif self._cache is not None:
-                project_path = self._project_path_from_scans(project_name, entry)
-                cached_paths[project_name] = {"path": project_path, "mtime": dir_mtime}
-                updated = True
             else:
-                project_path = _extract_project_path(project_name, entry)
+                try:
+                    project_path = (
+                        self._project_path_from_scans(project_name, entry)
+                        if self._cache is not None
+                        else _extract_project_path(project_name, entry)
+                    )
+                except Exception as exc:
+                    print(f"sesh: skipped {entry}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                    continue
                 cached_paths[project_name] = {"path": project_path, "mtime": dir_mtime}
                 updated = True
 
@@ -1361,7 +1362,7 @@ class ClaudeProvider(SessionProvider):
         found = False
         for jsonl_file in jsonl_files:
             try:
-                with open(jsonl_file) as f:
+                with open_text(jsonl_file) as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -1614,7 +1615,7 @@ class ClaudeProvider(SessionProvider):
         """
         path = self._claude_dir / "sessions" / f"{process.pid}.json"
         try:
-            with open(path) as f:
+            with open_text(path) as f:
                 record = json.load(f)
         except (OSError, ValueError):
             return None
@@ -1662,7 +1663,7 @@ class ClaudeProvider(SessionProvider):
                 # True once a kept line could belong to another session: a
                 # record with its own sessionId, or one we cannot parse.
                 keeps_other_content = False
-                with open(jsonl_file) as f:
+                with open_exact(jsonl_file) as f:
                     for line in f:
                         stripped = line.strip()
                         if not stripped:
@@ -1692,16 +1693,7 @@ class ClaudeProvider(SessionProvider):
                 if not keeps_other_content:
                     jsonl_file.unlink()
                 else:
-                    fd, tmp = tempfile.mkstemp(
-                        dir=str(source_dir), suffix=".jsonl.tmp"
-                    )
-                    try:
-                        with os.fdopen(fd, "w") as f:
-                            f.writelines(kept)
-                        os.replace(tmp, str(jsonl_file))
-                    except BaseException:
-                        os.unlink(tmp)
-                        raise
+                    replace_file(jsonl_file, kept, ".jsonl.tmp")
             except OSError:
                 continue
 
@@ -2003,8 +1995,10 @@ class ClaudeProvider(SessionProvider):
         for jsonl_file in jsonl_files:
             if jsonl_file.name.startswith("agent-"):
                 continue
+            damaged = False
+            here: set[str] = set()
             try:
-                with open(jsonl_file) as f:
+                with open_text(jsonl_file) as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -2012,11 +2006,14 @@ class ClaudeProvider(SessionProvider):
                         try:
                             entry = json.loads(line)
                         except json.JSONDecodeError:
+                            damaged = True
+                            continue
+                        if not isinstance(entry, dict):
                             continue
 
                         entry_type = entry.get("type", "")
 
-                        if cwds is not None and entry.get("cwd"):
+                        if cwds is not None and entry.get("cwd") and isinstance(entry["cwd"], str):
                             cwd = entry["cwd"]
                             cwds["counts"][cwd] = cwds["counts"].get(cwd, 0) + 1
                             if entry.get("timestamp"):
@@ -2038,6 +2035,7 @@ class ClaudeProvider(SessionProvider):
                         session_id = entry.get("sessionId")
                         if not session_id:
                             continue
+                        here.add(session_id)
 
                         if session_id not in sessions:
                             sessions[session_id] = {
@@ -2217,6 +2215,9 @@ class ClaudeProvider(SessionProvider):
 
             except OSError:
                 continue
+            if damaged:
+                for session_id in here & sessions.keys():
+                    sessions[session_id]["damaged"] = True
 
         return sessions, first_user_msgs, bool(pending_summaries)
 
@@ -2257,7 +2258,9 @@ class ClaudeProvider(SessionProvider):
             cumulative_input_tokens=s["cumulative_input_tokens"] or None,
             host=self.host,
             subagent_count=self.count_subagents(sid, project_dir),
-            is_empty=not s["has_dialogue"],
+            # A line that cannot be parsed may be the prompt, and `clean --empty`
+            # deletes what this calls empty.
+            is_empty=not s["has_dialogue"] and not s.get("damaged"),
             forked_from=s["forked_from"],
             forked_at=s["forked_at"],
         )

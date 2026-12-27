@@ -23,7 +23,8 @@ INDEX_FILE = CACHE_DIR / "index.json"
 # v9 keeps Claude parallel tool calls stranded off the leaf chain when their
 # results are written out of order.
 # v10 rebuilds Codex titles and counts from completed UserMessage items.
-CACHE_VERSION = 10
+# v11 no longer calls a Claude session empty when a line of it is damaged.
+CACHE_VERSION = 11
 
 
 @contextmanager

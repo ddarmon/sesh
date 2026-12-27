@@ -14,8 +14,6 @@ delete is a single ``unlink`` and indexing is per-file).
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +21,7 @@ from pathlib import Path
 from sesh.models import Message, MoveReport, Provider, SessionMeta, system_prompt_message
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
+from sesh.textio import dump_line, open_exact, open_text, replace_file, skips_damaged_file
 from sesh.providers.claude import SYSTEM_PREFIXES, _is_system_message
 from sesh.providers.history import active_ancestor_ids
 
@@ -76,14 +75,14 @@ def encode_pi_path(path: str) -> str:
 def _read_first_jsonl_entry(file_path: Path) -> dict | None:
     """Return the parsed first JSON object in a JSONL file, or None."""
     try:
-        with open(file_path) as f:
+        with open_text(file_path) as f:
             for line in f:
                 stripped = line.strip()
                 if not stripped:
                     continue
                 try:
                     return json.loads(stripped)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     return None
     except OSError:
         return None
@@ -98,7 +97,7 @@ def _extract_project_path(project_dir: Path) -> str | None:
         first = _read_first_jsonl_entry(jsonl_file)
         if first and isinstance(first, dict):
             cwd = first.get("cwd")
-            if cwd:
+            if cwd and isinstance(cwd, str):
                 return cwd
     return None
 
@@ -112,7 +111,7 @@ def _pi_active_ids(file_path: Path) -> set[str] | None:
     parents: dict[str, str | None] = {}
     leaf_id: str | None = None
     try:
-        with open(file_path) as f:
+        with open_text(file_path) as f:
             for line in f:
                 try:
                     entry = json.loads(line)
@@ -151,7 +150,7 @@ def _rewrite_cwd_in_pi_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> 
     rewritten_first = False
 
     try:
-        with open(jsonl_file) as f:
+        with open_exact(jsonl_file) as f:
             for line in f:
                 stripped = line.strip()
                 if rewritten_first or not stripped:
@@ -170,7 +169,7 @@ def _rewrite_cwd_in_pi_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> 
                     and entry.get("cwd") == old_path
                 ):
                     entry["cwd"] = new_path
-                    line = json.dumps(entry) + "\n"
+                    line = dump_line(entry, line)
                     modified = True
                 output.append(line)
                 rewritten_first = True
@@ -180,14 +179,7 @@ def _rewrite_cwd_in_pi_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> 
     if not modified:
         return False
 
-    fd, tmp = tempfile.mkstemp(dir=str(jsonl_file.parent), suffix=".jsonl.tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.writelines(output)
-        os.replace(tmp, str(jsonl_file))
-    except BaseException:
-        os.unlink(tmp)
-        raise
+    replace_file(jsonl_file, output, ".jsonl.tmp")
     return True
 
 
@@ -286,7 +278,7 @@ class PiProvider(SessionProvider):
         first_prompt: list[Message] = []
 
         try:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 for line in f:
                     stripped = line.strip()
                     if not stripped:
@@ -296,7 +288,7 @@ class PiProvider(SessionProvider):
                     except json.JSONDecodeError:
                         continue
 
-                    if entry.get("type") != "message":
+                    if not isinstance(entry, dict) or entry.get("type") != "message":
                         continue
                     if active_ids is not None and entry.get("id") not in active_ids:
                         continue
@@ -518,6 +510,7 @@ class PiProvider(SessionProvider):
 
         return None
 
+    @skips_damaged_file
     def _parse_session_file(
         self, file_path: Path, project_path: str
     ) -> dict | None:
@@ -536,7 +529,7 @@ class PiProvider(SessionProvider):
         active_ids = _pi_active_ids(file_path)
 
         try:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 for line in f:
                     stripped = line.strip()
                     if not stripped:
@@ -544,6 +537,8 @@ class PiProvider(SessionProvider):
                     try:
                         entry = json.loads(stripped)
                     except json.JSONDecodeError:
+                        continue
+                    if not isinstance(entry, dict):
                         continue
 
                     etype = entry.get("type")

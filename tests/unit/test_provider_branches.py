@@ -337,15 +337,15 @@ def test_parse_sessions_bounded_opens_independent_of_session_count(
 
     files = {str(p) for p in project_dir.glob("*.jsonl")}
     open_counts: dict[str, int] = {}
-    real_open = open
+    real_open = claude.open_text
 
-    def counting_open(file, *args, **kwargs):
+    def counting_open(file):
         key = str(file)
         if key in files:
             open_counts[key] = open_counts.get(key, 0) + 1
-        return real_open(file, *args, **kwargs)
+        return real_open(file)
 
-    monkeypatch.setattr(claude, "open", counting_open, raising=False)
+    monkeypatch.setattr(claude, "open_text", counting_open)
     sessions = claude.ClaudeProvider()._parse_sessions(project_dir, "/repo")
 
     assert len(sessions) == 12  # 3 files x 4 sessions

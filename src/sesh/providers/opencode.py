@@ -82,6 +82,7 @@ from pathlib import Path
 from sesh.models import Message, MoveReport, Provider, SessionMeta, SubagentMeta
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
+from sesh.textio import skips_damaged_file
 from sesh.providers.claude import _is_system_message
 
 OPENCODE_DATA_DIR = Path.home() / ".local" / "share" / "opencode"
@@ -111,7 +112,7 @@ def _load_json(path: Path) -> dict | None:
     except OSError as exc:
         note(exc)
         return None
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -1070,6 +1071,7 @@ class OpencodeProvider(SessionProvider):
 
         return sessions
 
+    @skips_damaged_file
     def _parse_storage_session(self, info_file: Path) -> SessionMeta | None:
         info = _load_json(info_file)
         if not info:

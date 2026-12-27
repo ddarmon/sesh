@@ -114,7 +114,7 @@ def _load_json(path: Path) -> dict | None:
     try:
         with open(path) as f:
             data = json.load(f)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         note(exc)
         return None
     return data if isinstance(data, dict) else None

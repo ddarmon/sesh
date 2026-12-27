@@ -23,6 +23,7 @@ from sesh.providers.cursor import (
 )
 from sesh.providers.opencode import OPENCODE_DATA_DIR, OpencodeProvider
 from sesh.providers.pi import SESSIONS_DIR as PI_SESSIONS_DIR, PiProvider, encode_pi_path
+from sesh.textio import open_text
 
 
 
@@ -50,7 +51,7 @@ def _invalidate_caches() -> None:
 
 def _claude_file_needs_cwd_rewrite(jsonl_file: Path, old_path: str) -> bool:
     try:
-        with open(jsonl_file) as f:
+        with open_text(jsonl_file) as f:
             for line in f:
                 stripped = line.strip()
                 if not stripped:
@@ -59,7 +60,7 @@ def _claude_file_needs_cwd_rewrite(jsonl_file: Path, old_path: str) -> bool:
                     entry = json.loads(stripped)
                 except json.JSONDecodeError:
                     continue
-                if entry.get("cwd") == old_path:
+                if isinstance(entry, dict) and entry.get("cwd") == old_path:
                     return True
     except OSError:
         return False
@@ -71,7 +72,7 @@ def _codex_file_needs_rewrite(jsonl_file: Path, old_path: str) -> bool:
     first_nonempty = None
 
     try:
-        with open(jsonl_file) as f:
+        with open_text(jsonl_file) as f:
             for line in f:
                 if first_nonempty is None and line.strip():
                     first_nonempty = line.strip()
@@ -88,7 +89,7 @@ def _codex_file_needs_rewrite(jsonl_file: Path, old_path: str) -> bool:
     except json.JSONDecodeError:
         return False
 
-    if first_entry.get("type") != "session_meta":
+    if not isinstance(first_entry, dict) or first_entry.get("type") != "session_meta":
         return False
     payload = first_entry.get("payload")
     return isinstance(payload, dict) and payload.get("cwd") == old_path
@@ -215,9 +216,9 @@ def _dry_run_cursor(old_path: str, new_path: str) -> MoveReport:
                 continue
             try:
                 data = json.loads(workspace_json.read_text())
-            except (json.JSONDecodeError, OSError):
+            except (ValueError, OSError):
                 continue
-            if data.get("folder") == old_uri:
+            if isinstance(data, dict) and data.get("folder") == old_uri:
                 files_modified += 1
 
     scan_chats_dir: Path | None = None
@@ -252,7 +253,7 @@ def _dry_run_cursor(old_path: str, new_path: str) -> MoveReport:
 
 def _pi_file_needs_rewrite(jsonl_file: Path, old_path: str) -> bool:
     try:
-        with open(jsonl_file) as f:
+        with open_text(jsonl_file) as f:
             for line in f:
                 stripped = line.strip()
                 if not stripped:

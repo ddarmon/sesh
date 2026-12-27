@@ -45,6 +45,7 @@ from sesh.models import Message, Provider, SessionMeta
 from sesh.prompt_history import HistoryReport, remove_json_array_entries
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
+from sesh.textio import open_text, skips_damaged_file
 
 GEMINI_DIR = Path.home() / ".gemini"
 TMP_DIR = GEMINI_DIR / "tmp"
@@ -79,7 +80,7 @@ def _load_projects_file(gemini_dir: Path) -> dict[str, str]:
     if not projects_file.is_file():
         return {}
     try:
-        with open(projects_file) as f:
+        with open_text(projects_file) as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError):
         return {}
@@ -147,7 +148,7 @@ def read_session_id(file_path: Path) -> str | None:
     full parse (used by search, where only the id is needed).
     """
     try:
-        with open(file_path) as f:
+        with open_text(file_path) as f:
             for i, line in enumerate(f):
                 m = _SESSION_ID_RE.search(line)
                 if m:
@@ -323,7 +324,7 @@ class GeminiProvider(SessionProvider):
             return []
 
         try:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 data = json.load(f)
         except (json.JSONDecodeError, OSError) as exc:
             note(exc)
@@ -472,10 +473,11 @@ class GeminiProvider(SessionProvider):
             self._path_to_dirs[project_path] = dirs
         return dirs
 
+    @skips_damaged_file
     def _parse_session_file(self, file_path: Path) -> dict | None:
         """Extract metadata from a single Gemini session JSON file."""
         try:
-            with open(file_path) as f:
+            with open_text(file_path) as f:
                 data = json.load(f)
         except (json.JSONDecodeError, OSError):
             return None

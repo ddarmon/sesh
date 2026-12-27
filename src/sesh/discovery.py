@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -85,6 +86,16 @@ def _aggregated_providers(host_dir: Path, host: str, cache) -> list:
     return _build_providers(cache, base_dir=host_dir, host=host)
 
 
+def _warn_incomplete(provider, exc: Exception, project_path: str | None = None) -> None:
+    """Say which sessions are missing from the listing, and why."""
+    name = type(provider).__name__.removesuffix("Provider")
+    where = f" in {project_path}" if project_path else ""
+    host = getattr(provider, "host", None)
+    on = f" on {host}" if host else ""
+    print(f"sesh: could not list {name} sessions{where}{on}: {type(exc).__name__}: {exc}",
+          file=sys.stderr)
+
+
 def _run_discovery(
     providers_list: list,
     cache,
@@ -107,7 +118,11 @@ def _run_discovery(
                         host=host,
                     )
                 proj = projects[key]
-                sess = provider.get_sessions(project_path, cache=cache)
+                try:
+                    sess = provider.get_sessions(project_path, cache=cache)
+                except Exception as exc:  # the provider's other projects still count
+                    _warn_incomplete(provider, exc, project_path)
+                    continue
                 if sess:
                     proj.providers.add(sess[0].provider)
                     existing = sessions.get(key, [])
@@ -117,8 +132,8 @@ def _run_discovery(
                     for s in sess:
                         if proj.latest_activity is None or s.timestamp > proj.latest_activity:
                             proj.latest_activity = s.timestamp
-        except Exception:
-            pass
+        except Exception as exc:
+            _warn_incomplete(provider, exc)
 
     for path in sessions:
         sessions[path].sort(key=lambda s: s.timestamp, reverse=True)
