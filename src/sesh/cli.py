@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -144,6 +145,43 @@ def _require_index(args: argparse.Namespace | None = None):
         print("No index found. Run 'sesh refresh' first.", file=sys.stderr)
         raise SystemExit(1)
     return index
+
+
+def _patient_delete(limit: float | None = None, poll: float = 1.0):
+    """Return ``delete(provider, session)``, which waits for Codex to let go.
+
+    Codex keeps a session loaded for about a minute after it is closed, and
+    the provider refuses to delete it until then. All deletes made through one
+    returned function share one ``limit``, so a bulk delete that meets several
+    loaded sessions waits once, not once for each.
+    """
+    from sesh.providers.codex_store import UNLOAD_DELAY, CodexSessionLoaded
+
+    if limit is None:
+        limit = UNLOAD_DELAY + 15
+    deadline: float | None = None
+
+    def delete(provider, session) -> None:
+        nonlocal deadline
+        while True:
+            try:
+                return provider.delete_session(session)
+            except CodexSessionLoaded as exc:
+                if deadline is None:
+                    deadline = time.monotonic() + limit
+                    print(
+                        "Codex still has this session loaded. It normally lets go "
+                        "about a minute after you close it.\n"
+                        f"Waiting up to {limit:.0f} seconds (Ctrl-C to cancel)...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                while exc.still_loaded():
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(poll)
+
+    return delete
 
 
 def _confirm_destructive(message: str, *, force: bool) -> None:
@@ -795,6 +833,7 @@ def _clean_empty(args: argparse.Namespace) -> None:
 
     deleted = []
     errors = []
+    delete = _patient_delete()
     for data, session, provider in work:
         out_entry = {
             "session_id": data["id"],
@@ -810,7 +849,7 @@ def _clean_empty(args: argparse.Namespace) -> None:
         if provider is None:
             continue
         try:
-            provider.delete_session(session)
+            delete(provider, session)
             remove_view(session.id)
         except Exception as exc:
             out_entry["error"] = str(exc)
@@ -952,6 +991,7 @@ def cmd_clean(args: argparse.Namespace) -> None:
 
     deleted = []
     errors = []
+    delete = _patient_delete()
 
     for entry, session, provider in work:
         out_entry = {
@@ -971,7 +1011,7 @@ def cmd_clean(args: argparse.Namespace) -> None:
             continue
 
         try:
-            provider.delete_session(session)
+            delete(provider, session)
             remove_view(session.id)
         except Exception as exc:
             out_entry["error"] = str(exc)
@@ -1158,7 +1198,7 @@ def cmd_delete(args: argparse.Namespace) -> None:
         return
 
     try:
-        provider.delete_session(session)
+        _patient_delete()(provider, session)
     except Exception as exc:
         print(f"Delete failed: {exc}", file=sys.stderr)
         raise SystemExit(1)

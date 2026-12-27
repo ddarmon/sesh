@@ -856,8 +856,15 @@ the session is deleted via the provider's `delete_session` method:
     lists the rest, while a delete stops. A session continued in a second file
     (`rollout-{time}-{id}_{segment}.jsonl`) loses all its files, and its
     segment ids are cleared and checked too. A session (or
-    child) a running Codex holds open (flock on `thread-writer-locks/{id}.lock`)
-    is refused before anything is touched. Without databases (older Codex) no
+    child) a running Codex has loaded (flock on `thread-writer-locks/{id}.lock`)
+    is refused before anything is touched, with `CodexSessionLoaded`. **Loaded
+    is not the same as open**: the TUI is a client of a shared `codex
+    app-server`, which unloads a thread only after it has had no client and
+    been idle for 60 s (`thread_unload_delay_secs`; seen in 0.180.0), and the
+    lock does not say whether a client is attached. So the CLI
+    (`cli._patient_delete`) waits up to 75 s, shared by all deletes of one
+    command, then refuses. The TUI does not wait, because it deletes on the UI
+    thread; its message says to try again in a minute. Without databases (older Codex) no
     process is started. SQLite does not zero freed pages, so deleted text can
     remain in a database file's free space, as after Codex's own delete
 -   **Cursor**: removes the session directory (parent of `store.db`)
@@ -1099,8 +1106,8 @@ the earliest-started one whose binary is a provider CLI (seeing through a
         The files are empty and outlive the process, so only an open one
         counts; sub-agent locks map to their root.
     Codex, pi, Gemini, and opencode keep no such record (Codex's
-    `thread-writer-locks/{id}.lock` carries no pid and is not held open; the
-    opencode TUI is a client of a shared `opencode serve` process).
+    `thread-writer-locks/{id}.lock` carries no pid, and its holder can be the
+    shared `codex app-server` instead of the tab's own process; the opencode TUI is a client of a shared `opencode serve` process).
 2.  `argv` --- a session id on the agent's command line (`codex resume <id>`,
     `pi --session <id>`, ...). Exact at launch, stale if the session was
     switched in-app afterward. A fork (`--fork-session`, `codex fork`) is

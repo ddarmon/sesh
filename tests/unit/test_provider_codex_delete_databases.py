@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from sesh import cli
 from sesh.models import Provider
 from sesh.providers import codex_store
 from sesh.providers.codex import CodexProvider
@@ -361,6 +362,54 @@ def test_a_session_open_in_codex_is_refused_untouched(home, codex, open_id) -> N
     assert "s1" in _rows(home / "turn_metadata_1.sqlite", "select rollout from turns")
     _delete(home)  # closed: the stale lock file does not matter
     _assert_only_s2_left(home)
+
+
+@pytest.fixture
+def loaded(home: Path):
+    """Hold s1's lock, as Codex's app-server does; call the result to let go."""
+    (home / "thread-writer-locks").mkdir()
+    with open(home / "thread-writer-locks" / "s1.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield lambda: fcntl.flock(held, fcntl.LOCK_UN)
+
+
+def _s1(home: Path):
+    return make_session(id="s1", provider=Provider.CODEX,
+                        source_path=str(home / "sessions" / "2026" / "rollout-s1.jsonl"))
+
+
+def test_the_cli_waits_for_codex_to_let_go(home, codex, loaded, monkeypatch, capsys) -> None:
+    codex()
+    polls = []
+
+    def sleep(_seconds):
+        _assert_kept(home)
+        polls.append(1)
+        if len(polls) == 3:
+            loaded()
+
+    monkeypatch.setattr(cli.time, "sleep", sleep)
+    cli._patient_delete()(CodexProvider(), _s1(home))
+    assert len(polls) == 3
+    _assert_only_s2_left(home)
+    out = capsys.readouterr()
+    assert out.out == ""  # stdout is JSON
+    assert out.err.count("Waiting up to 75 seconds") == 1
+
+
+def test_the_cli_gives_up_once_for_all_deletes(home, codex, loaded, monkeypatch, capsys) -> None:
+    codex()
+    now = [0.0]
+    monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    delete = cli._patient_delete()
+    for _ in range(2):
+        with pytest.raises(CodexStoreError, match="Nothing was deleted"):
+            delete(CodexProvider(), _s1(home))
+        assert now[0] == 75
+    assert capsys.readouterr().err.count("Waiting") == 1
+    _assert_kept(home)
+    assert _calls(home) == []
 
 
 def test_a_missing_command_keeps_the_session(home, codex) -> None:
