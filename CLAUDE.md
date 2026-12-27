@@ -852,7 +852,8 @@ the session is deleted via the provider's `delete_session` method:
     the databases**, so the rollouts are first hard-linked into
     `~/.codex/sesh-delete-{pid}-*/` and put back if anything fails; the next
     discovery (`recover_rollouts`, before files are listed) recovers a folder
-    left by a killed process. A session continued in a second file
+    left by a killed process; if it cannot, discovery warns on stderr and
+    lists the rest, while a delete stops. A session continued in a second file
     (`rollout-{time}-{id}_{segment}.jsonl`) loses all its files, and its
     segment ids are cleared and checked too. A session (or
     child) a running Codex holds open (flock on `thread-writer-locks/{id}.lock`)

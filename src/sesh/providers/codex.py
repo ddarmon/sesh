@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
@@ -20,7 +21,12 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
-from sesh.providers.codex_store import delete_session_data, find_rollouts, recover_rollouts
+from sesh.providers.codex_store import (
+    CodexStoreError,
+    delete_session_data,
+    find_rollouts,
+    recover_rollouts,
+)
 
 CODEX_DIR = Path.home() / ".codex" / "sessions"
 
@@ -610,6 +616,8 @@ class CodexProvider(SessionProvider):
         If a database copy cannot be removed this raises with the rollouts in
         place, so the session stays listed and the delete can be retried.
         """
+        if self._home_dir.is_dir():
+            recover_rollouts(self._home_dir)  # here a failure must stop the delete
         self._index = None  # list the files afresh, after any recovery
         self._build_index()
         children = self._subagents_by_root.get(session.id, [])
@@ -679,7 +687,12 @@ class CodexProvider(SessionProvider):
         self._subagents_by_root = {}
         codex_dir = self._codex_dir
         if self.host is None and self._home_dir.is_dir():
-            recover_rollouts(self._home_dir)
+            try:
+                recover_rollouts(self._home_dir)
+            except CodexStoreError as exc:
+                # Discovery drops a provider that raises, which would hide
+                # every Codex session over one that could not be put back.
+                print(f"sesh: an interrupted Codex delete: {exc}", file=sys.stderr)
         if not codex_dir.is_dir():
             return self._index
 
