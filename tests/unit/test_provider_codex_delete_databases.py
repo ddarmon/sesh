@@ -2,25 +2,45 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
+import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from sesh.models import Provider
+from sesh.providers import codex_store
 from sesh.providers.codex import CodexProvider
 from sesh.providers.codex_store import CodexStoreError
 from tests.helpers import make_session, write_jsonl
 
-# A stand-in for `codex delete --force ID`; EFFECT is what it does.
-FAKE = """#!/bin/sh
-echo "$CODEX_HOME $*" >> "$CODEX_HOME/calls"
-[ "$1 $2" = "delete --force" ] || exit 2
-{effect}
+# A stand-in for `codex delete --force ID`. Like the real one (0.180.0) it
+# unlinks the rollout BEFORE it touches the databases, and it does not reach
+# turn metadata. $FAIL lists ids whose database step fails.
+FAKE = """#!{python}
+import os, pathlib, sqlite3, sys
+home = pathlib.Path(os.environ["CODEX_HOME"])
+with open(home / "calls", "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+assert sys.argv[1:3] == ["delete", "--force"]
+sid = sys.argv[3]
+for path in home.glob("sessions/**/*-" + sid + ".jsonl"):
+    path.unlink()
+if sid in {fail!r}:
+    sys.exit("Error: database is locked")
+for name, table, column in (("state_5", "threads", "id"), ("thread_history_1", "thread_items", "thread_id"),
+                            ("logs_2", "logs", "thread_id")):
+    if name in {skip!r} or not (home / (name + ".sqlite")).exists():
+        continue
+    conn = sqlite3.connect(home / (name + ".sqlite"))
+    conn.execute(f"delete from {{table}} where {{column}} = ?", (sid,))
+    conn.commit()
+sys.exit({code})
 """
-WORKS = """sqlite3 "$CODEX_HOME/state_5.sqlite" "delete from threads where id='$3'"
-sqlite3 "$CODEX_HOME/thread_history_1.sqlite" "delete from thread_items where thread_id='$3'" """
 
 
 def _db(path: Path, *statements: str) -> None:
@@ -31,10 +51,10 @@ def _db(path: Path, *statements: str) -> None:
     conn.close()
 
 
-def _rows(path: Path, query: str) -> list[tuple]:
+def _rows(path: Path, query: str) -> list:
     conn = sqlite3.connect(path)
     try:
-        return conn.execute(query).fetchall()
+        return [row[0] for row in conn.execute(query)]
     finally:
         conn.close()
 
@@ -43,92 +63,231 @@ def _rows(path: Path, query: str) -> list[tuple]:
 def home(tmp_codex_dir: Path) -> Path:
     home = tmp_codex_dir.parent
     for sid, source in (("s1", "cli"), ("kid", {"subagent": {"other": "guardian"}}), ("s2", "cli")):
-        write_jsonl(tmp_codex_dir / f"rollout-{sid}.jsonl", [{
+        write_jsonl(tmp_codex_dir / "2026" / f"rollout-{sid}.jsonl", [{
             "type": "session_meta", "timestamp": "2026-12-01T00:00:00Z",
             "payload": {"id": sid, "session_id": "s1" if sid == "kid" else sid, "cwd": "/p", "source": source},
         }])
     _db(home / "state_5.sqlite", "create table threads (id text)",
         "insert into threads values ('s1'), ('kid'), ('s2')")
     _db(home / "thread_history_1.sqlite", "create table thread_items (thread_id text, item_json text)",
-        "insert into thread_items values ('s1', 'secret'), ('s2', 'mentions s1')")
+        "insert into thread_items values ('s1', 'secret'), ('kid', 'secret'), ('s2', 'mentions s1')")
+    _db(home / "logs_2.sqlite", "create table logs (thread_id text)", "insert into logs values ('s1'), ('s2')")
     _db(home / "turn_metadata_1.sqlite", "create table turns (id integer primary key, rollout text)",
         "create table facts (turn integer, payload blob)",
         "insert into turns values (1, 's1'), (2, 's2')", "insert into facts values (1, 'secret'), (2, 'kept')")
     return home
 
 
-def _codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, effect: str | None) -> None:
+@pytest.fixture
+def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    if effect is not None:
-        (bin_dir / "codex").write_text(FAKE.format(effect=effect))
-        (bin_dir / "codex").chmod(0o755)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]))
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
+    monkeypatch.setattr(codex_store, "BUSY_TIMEOUT", 0.1)
+
+    def install(fail=(), skip=(), code=0) -> None:
+        script = bin_dir / "codex"
+        script.write_text(FAKE.format(python=sys.executable, fail=tuple(fail), skip=tuple(skip), code=code))
+        script.chmod(0o755)
+
+    return install
 
 
 def _delete(home: Path) -> None:
     CodexProvider().delete_session(make_session(
-        id="s1", provider=Provider.CODEX, source_path=str(home / "sessions" / "rollout-s1.jsonl")))
+        id="s1", provider=Provider.CODEX, source_path=str(home / "sessions" / "2026" / "rollout-s1.jsonl")))
 
 
-def test_clears_the_session_and_its_children_only(home, tmp_path, monkeypatch) -> None:
-    _codex(tmp_path, monkeypatch, WORKS)
+def _rollouts(home: Path) -> list[str]:
+    return sorted(p.stem.removeprefix("rollout-") for p in (home / "sessions").rglob("*.jsonl"))
+
+
+def _calls(home: Path) -> list[str]:
+    path = home / "calls"
+    return [line.split()[-1] for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _assert_only_s2_left(home: Path, history: Path | None = None) -> None:
+    assert _rollouts(home) == ["s2"]
+    assert _rows(home / "state_5.sqlite", "select id from threads") == ["s2"]
+    assert _rows(history or home / "thread_history_1.sqlite", "select thread_id from thread_items") == ["s2"]
+    assert _rows(home / "logs_2.sqlite", "select thread_id from logs") == ["s2"]
+    assert _rows(home / "turn_metadata_1.sqlite", "select payload from facts") == ["kept"]
+    assert _rows(home / "turn_metadata_1.sqlite", "select rollout from turns") == ["s2"]
+    assert not list(home.glob("sesh-delete-*"))
+
+
+def _assert_kept(home: Path) -> None:
+    assert _rollouts(home) == ["kid", "s1", "s2"]
+    assert not list(home.glob("sesh-delete-*"))
+
+
+def test_clears_the_session_and_its_children_only(home, codex) -> None:
+    codex()
     _delete(home)
-
-    assert (home / "calls").read_text().splitlines() == [
-        f"{home} delete --force kid", f"{home} delete --force s1"]
-    assert _rows(home / "state_5.sqlite", "select id from threads") == [("s2",)]
-    assert _rows(home / "thread_history_1.sqlite", "select thread_id from thread_items") == [("s2",)]
-    assert _rows(home / "turn_metadata_1.sqlite", "select payload from facts") == [("kept",)]
-    assert [p.name for p in (home / "sessions").iterdir()] == ["rollout-s2.jsonl"]
+    assert _calls(home) == ["kid", "s1"]
+    _assert_only_s2_left(home)
 
 
-def test_a_failed_exit_is_fine_when_nothing_is_left(home, tmp_path, monkeypatch) -> None:
-    _codex(tmp_path, monkeypatch, WORKS + "\nexit 1")
+def test_a_failed_exit_is_fine_when_nothing_is_left(home, codex) -> None:
+    codex(code=1)
     _delete(home)
-    assert not (home / "sessions" / "rollout-s1.jsonl").exists()
+    _assert_only_s2_left(home)
 
 
-@pytest.mark.parametrize(("effect", "message"), [
-    (None, "not on PATH"),
-    ("echo locked >&2; exit 1", "locked"),
-    ("exit 0", "still hold"),
-])
-def test_a_remaining_copy_raises_and_keeps_the_rollout(home, tmp_path, monkeypatch, effect, message) -> None:
-    _codex(tmp_path, monkeypatch, effect)
-    with pytest.raises(CodexStoreError, match=message):
+@pytest.mark.parametrize("failing", ["kid", "s1"])
+def test_a_failure_keeps_every_rollout_and_a_retry_finishes(home, codex, failing) -> None:
+    codex(fail=[failing])
+    with pytest.raises(CodexStoreError, match=f"{failing}.*database is locked"):
         _delete(home)
-    assert (home / "sessions" / "rollout-s1.jsonl").exists()
-    assert (home / "sessions" / "rollout-kid.jsonl").exists()
+    _assert_kept(home)
+    assert ("s1" in _calls(home)) is (failing == "s1")  # a failed child stops it
+
+    codex()
+    _delete(home)
+    _assert_only_s2_left(home)
 
 
-def test_no_databases_start_no_process(home, tmp_path, monkeypatch) -> None:
-    _codex(tmp_path, monkeypatch, "exit 1")
+@pytest.mark.parametrize("database", ["state_5", "thread_history_1", "logs_2"])
+def test_a_reported_success_is_checked_in_every_database(home, codex, database) -> None:
+    codex(skip=[database])
+    with pytest.raises(CodexStoreError, match="reported success"):
+        _delete(home)
+    _assert_kept(home)
+
+
+def test_locked_turn_metadata_stops_before_codex_runs(home, codex) -> None:
+    codex()
+    lock = sqlite3.connect(home / "turn_metadata_1.sqlite")
+    lock.execute("begin immediate")
+    with pytest.raises(CodexStoreError, match="turn_metadata_1.*locked"):
+        _delete(home)
+    lock.close()
+    assert _calls(home) == []
+    _assert_kept(home)
+
+
+@pytest.mark.parametrize("error", [OSError("no exec"), subprocess.TimeoutExpired("codex", 60)])
+def test_a_command_that_does_not_run_or_finish(home, codex, monkeypatch, error) -> None:
+    codex()
+
+    def run(*args, **kwargs):
+        (home / "sessions" / "2026" / "rollout-kid.jsonl").unlink()
+        raise error
+
+    monkeypatch.setattr(codex_store.subprocess, "run", run)
+    with pytest.raises(CodexStoreError, match="no exec|timed out"):
+        _delete(home)
+    _assert_kept(home)
+
+
+def test_ctrl_c_puts_the_rollouts_back(home, codex, monkeypatch) -> None:
+    codex()
+
+    def interrupted(command, home, sid):
+        (home / "sessions" / "2026" / f"rollout-{sid}.jsonl").unlink()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(codex_store, "_codex_delete", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _delete(home)
+    _assert_kept(home)
+
+
+def test_the_next_delete_recovers_a_killed_one(home, codex) -> None:
+    codex()
+    done = subprocess.Popen([sys.executable, "-c", ""])
+    done.wait()
+    for pid, name in ((done.pid, "dead"), (os.getpid(), "alive")):
+        write_jsonl(home / f"sesh-delete-{pid}-x" / "sessions" / "2026" / f"rollout-{name}.jsonl", [{}])
+    _delete(home)
+    assert _rollouts(home) == ["dead", "s2"]
+    assert [p.name for p in home.glob("sesh-delete-*")] == [f"sesh-delete-{os.getpid()}-x"]
+
+
+@pytest.mark.parametrize("open_id", ["s1", "kid"])
+def test_a_session_open_in_codex_is_refused_untouched(home, codex, open_id) -> None:
+    codex()
+    (home / "thread-writer-locks").mkdir()
+    with open(home / "thread-writer-locks" / f"{open_id}.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(CodexStoreError, match="Nothing was deleted"):
+            _delete(home)
+    assert _calls(home) == []
+    _assert_kept(home)
+    assert "s1" in _rows(home / "turn_metadata_1.sqlite", "select rollout from turns")
+    _delete(home)  # closed: the stale lock file does not matter
+    _assert_only_s2_left(home)
+
+
+def test_a_missing_command_keeps_the_session(home, codex) -> None:
+    with pytest.raises(CodexStoreError, match="not on PATH"):
+        _delete(home)
+    _assert_kept(home)
+
+
+def test_spawned_children_known_only_to_the_database(home, codex) -> None:
+    codex()
+    _db(home / "state_5.sqlite", "create table thread_spawn_edges (parent_thread_id text, child_thread_id text)",
+        "insert into thread_spawn_edges values ('s1', 'lost'), ('lost', 'deeper'), ('s2', 'other')",
+        "insert into threads values ('lost'), ('deeper'), ('other')")
+    _delete(home)
+    assert _rows(home / "state_5.sqlite", "select id from threads") == ["s2", "other"]
+
+
+def test_an_older_generation_is_cleared_too(home, codex) -> None:
+    codex()
+    shutil.copy(home / "state_5.sqlite", home / "state_4.sqlite")
+    _delete(home)
+    _assert_only_s2_left(home)
+    assert _rows(home / "state_4.sqlite", "select id from threads") == ["s2"]
+
+
+@pytest.mark.parametrize("how", ["env", "config"])
+def test_databases_in_another_folder_are_found(home, codex, tmp_path, monkeypatch, how) -> None:
+    codex()  # the stand-in looks only in CODEX_HOME, so the check must object
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    shutil.move(home / "thread_history_1.sqlite", moved)
+    if how == "env":
+        monkeypatch.setenv("CODEX_SQLITE_HOME", str(moved))
+    else:
+        pytest.importorskip("tomllib")
+        (home / "config.toml").write_text(f'sqlite_home = "{moved}"\n')
+    with pytest.raises(CodexStoreError, match="reported success"):
+        _delete(home)
+    _assert_kept(home)
+
+
+def test_no_databases_start_no_process(home, codex) -> None:
+    codex()
     for path in home.glob("*.sqlite"):
         path.unlink()
     _delete(home)
-    assert not (home / "calls").exists()
-    assert not (home / "sessions" / "rollout-s1.jsonl").exists()
+    assert _calls(home) == []
+    assert _rollouts(home) == ["s2"]
 
 
-@pytest.mark.parametrize("works", [True, False])
-def test_an_unknown_layout_goes_by_the_exit_status(home, tmp_path, monkeypatch, works) -> None:
-    _codex(tmp_path, monkeypatch, "exit 0" if works else "echo no such session >&2; exit 1")
+@pytest.mark.parametrize("code", [0, 1])
+def test_an_unknown_layout_goes_by_the_exit_status(home, codex, code) -> None:
+    codex(skip=["state_5", "thread_history_1", "logs_2"], code=code)
     for path in home.glob("*.sqlite"):
         path.unlink()
     _db(home / "state_9.sqlite", "create table threads (key text)")
-    if works:
-        _delete(home)
-        assert len((home / "calls").read_text().splitlines()) == 2
-    else:
-        with pytest.raises(CodexStoreError, match="no such session"):
+    if code:
+        with pytest.raises(CodexStoreError, match="exit status 1"):
             _delete(home)
-    assert (home / "sessions" / "rollout-s1.jsonl").exists() is not works
-
-
-def test_an_unreadable_database_raises(home, tmp_path, monkeypatch) -> None:
-    _codex(tmp_path, monkeypatch, WORKS)
-    (home / "state_5.sqlite").write_bytes(b"not a database" * 100)
-    with pytest.raises(CodexStoreError, match="could not read"):
+        _assert_kept(home)
+    else:
         _delete(home)
-    assert (home / "sessions" / "rollout-s1.jsonl").exists()
+        assert _calls(home) == ["kid", "s1"]
+        assert _rollouts(home) == ["s2"]
+
+
+def test_an_unreadable_database_raises(home, codex) -> None:
+    codex()
+    (home / "state_5.sqlite").write_bytes(b"not a database" * 100)
+    with pytest.raises(CodexStoreError, match="state_5"):
+        _delete(home)
+    _assert_kept(home)

@@ -20,7 +20,7 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
-from sesh.providers.codex_store import delete_from_databases
+from sesh.providers.codex_store import delete_session_data
 
 CODEX_DIR = Path.home() / ".codex" / "sessions"
 
@@ -603,27 +603,25 @@ class CodexProvider(SessionProvider):
         return self._codex_dir.parent
 
     def delete_session(self, session: SessionMeta) -> None:
-        """Delete a Codex root rollout, its native child rollouts, and its
-        ``session_index.jsonl`` title entries, and their copies in Codex's
-        databases.
+        """Delete a Codex root session and its native children: their copies in
+        Codex's databases, their rollouts, and their ``session_index.jsonl``
+        title entries.
 
-        The databases go first: if a copy cannot be removed this raises while
-        the rollout is still there, so the session stays listed and the delete
-        can be retried.
+        If a database copy cannot be removed this raises with the rollouts in
+        place, so the session stays listed and the delete can be retried.
         """
         self._build_index()
-        children = self._subagents_by_root.get(session.id, [])
-        ids = {session.id} | {child["id"] for child in children}
-        delete_from_databases(self._home_dir, sorted(ids - {session.id}) + [session.id])
-        for child in children:
-            Path(child["file_path"]).unlink(missing_ok=True)
+        rollouts: dict[str, list[Path]] = {session.id: []}
         if session.source_path:
-            Path(session.source_path).unlink(missing_ok=True)
+            rollouts[session.id].append(Path(session.source_path))
+        for child in self._subagents_by_root.get(session.id, []):
+            rollouts.setdefault(child["id"], []).append(Path(child["file_path"]))
+        delete_session_data(self._home_dir, session.id, rollouts)
         self._index = None
         self._subagents_by_root = {}
         remove_jsonl_entries(
             self._home_dir / "session_index.jsonl",
-            lambda entry: entry.get("id") in ids,
+            lambda entry: entry.get("id") in rollouts,
         )
 
     def delete_history(

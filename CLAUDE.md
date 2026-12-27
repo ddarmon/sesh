@@ -840,17 +840,22 @@ the session is deleted via the provider's `delete_session` method:
     gets a raw byte search for the id before any JSON parsing (see "Claude
     per-file scans")
 -   **Codex**: deletes the session JSONL file (and native child rollouts),
-    then drops the root's and children's title entries from
-    `~/.codex/session_index.jsonl` (always, not behind `--history`).
-    Before any of that, `codex_store.delete_from_databases` removes the copy
-    Codex keeps in `~/.codex/*.sqlite`: it runs `codex delete --force <id>`
-    for each id the databases hold (the schema is Codex's own, so sesh does
-    not edit those tables), re-reads them to verify, and clears
-    `turn_metadata_*.sqlite`, which `codex delete` misses (checked against
-    0.180.0). If a copy remains, or `codex` is not on PATH, it raises with the
-    rollout still in place so the delete can be retried. Without databases
-    (older Codex) no process is started. `history.jsonl` stays behind
-    `--history`
+    their copies in Codex's databases, and the root's and children's title
+    entries in `~/.codex/session_index.jsonl` (always, not behind
+    `--history`). `codex_store.delete_session_data` handles the databases
+    (`*_N.sqlite` in `~/.codex`, `CODEX_SQLITE_HOME`, or the config's
+    `sqlite_home`). The schema is Codex's own, so for the current ones it runs
+    `codex delete --force <id>` for each id they hold, children first,
+    stopping at the first failure, and re-reads them to verify. It edits only
+    what that command leaves (checked against 0.180.0): `turn_metadata_*` and
+    older generations. **`codex delete` unlinks the rollout before it clears
+    the databases**, so the rollouts are first hard-linked into
+    `~/.codex/sesh-delete-{pid}-*/` and put back if anything fails; the next
+    Codex delete recovers a folder left by a killed process. A session (or
+    child) a running Codex holds open (flock on `thread-writer-locks/{id}.lock`)
+    is refused before anything is touched. Without databases (older Codex) no
+    process is started. SQLite does not zero freed pages, so deleted text can
+    remain in a database file's free space, as after Codex's own delete
 -   **Cursor**: removes the session directory (parent of `store.db`)
 -   **Copilot**: removes the session directory
 -   **pi**: deletes the session JSONL file
