@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DELETE_TIMEOUT = 60  # seconds, per ``codex delete``
+UNLOAD_DELAY = 60  # seconds, Codex's default `thread_unload_delay_secs`
 BUSY_TIMEOUT = 5  # seconds to wait for a running Codex to release a database
 ASIDE_PREFIX = "sesh-delete-"
 
@@ -39,6 +40,23 @@ _COPIES = (
 
 class CodexStoreError(RuntimeError):
     """A session could not be fully removed. Its rollouts are in place."""
+
+
+class CodexSessionLoaded(CodexStoreError):
+    """Codex holds the session, or a sub-agent of it. Nothing was touched.
+
+    That does not mean it is on screen. The Codex TUI is a client of a shared
+    ``codex app-server``, which keeps a session loaded until it has been idle
+    for ``UNLOAD_DELAY`` seconds after its last client left.
+    """
+
+    def __init__(self, message: str, home: Path, ids: list[str]) -> None:
+        super().__init__(message)
+        self._home = home
+        self._ids = ids
+
+    def still_loaded(self) -> bool:
+        return bool(_open_elsewhere(self._home, self._ids))
 
 
 # -- databases ---------------------------------------------------------------
@@ -186,7 +204,7 @@ def find_rollouts(sessions: Path, ids: Iterable[str]) -> dict[str, list[Path]]:
 
 
 def _open_elsewhere(home: Path, ids: Iterable[str]) -> list[str]:
-    """The sessions a running Codex holds open (it keeps an flock on each)."""
+    """The sessions a running Codex has loaded (it keeps an flock on each)."""
     try:
         import fcntl
     except ImportError:  # Windows
@@ -301,17 +319,19 @@ def delete_session_data(home: Path, root: str, rollouts: dict[str, list[Path]]) 
     Call ``recover_rollouts`` before listing the rollouts.
 
     ``rollouts`` maps each session id (root and sub-agents) to its files.
-    Raises ``CodexStoreError`` if anything is left in the databases; the
+    Raises ``CodexSessionLoaded`` at once if Codex holds any of them, and
+    ``CodexStoreError`` if anything is left in the databases; the
     rollouts are then still in place, so the same delete can be retried.
     """
     if not home.is_dir():
         return
     ids = sorted((set(rollouts) | _spawned(home, [*rollouts, root])) - {root}) + [root]
     if busy := _open_elsewhere(home, ids):
-        raise CodexStoreError(
-            "this session is open in Codex. Close it there first. Nothing was deleted."
-            if root in busy else
-            f"its sub-agent {busy[0]} is still running in Codex. Nothing was deleted."
+        what = "this session" if root in busy else f"its sub-agent {busy[0]}"
+        raise CodexSessionLoaded(
+            f"Codex still has {what} loaded. If it is open, close it. Codex lets "
+            "go about a minute after that, so then try again. Nothing was deleted.",
+            home, ids,
         )
     held, known = stored_ids(home, ids, current_only=True)
     codex = shutil.which("codex")

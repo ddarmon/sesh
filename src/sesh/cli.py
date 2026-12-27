@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -144,6 +145,53 @@ def _require_index(args: argparse.Namespace | None = None):
         print("No index found. Run 'sesh refresh' first.", file=sys.stderr)
         raise SystemExit(1)
     return index
+
+
+class _WaitCancelled(Exception):
+    """Ctrl-C while waiting for Codex. The session waited for is untouched."""
+
+
+def _patient_delete(limit: float | None = None, poll: float = 1.0):
+    """Return ``delete(provider, session)``, which waits for Codex to let go.
+
+    Codex keeps a session loaded for about a minute after it is closed, and
+    the provider refuses to delete it until then. All deletes made through one
+    returned function share one ``limit``, so a bulk delete that meets several
+    loaded sessions waits once, not once for each. Ctrl-C during the wait, not
+    during a delete, raises ``_WaitCancelled``.
+    """
+    from sesh.providers.codex_store import UNLOAD_DELAY, CodexSessionLoaded
+
+    if limit is None:
+        limit = UNLOAD_DELAY + 15
+    deadline: float | None = None
+
+    def delete(provider, session) -> None:
+        nonlocal deadline
+        while True:
+            try:
+                return provider.delete_session(session)
+            except CodexSessionLoaded as exc:
+                if deadline is None:
+                    deadline = time.monotonic() + limit
+                    print(
+                        f"Codex still has session {session.id} loaded. It normally "
+                        "lets go about a minute after you close it.\n"
+                        f"Waiting up to {limit:.0f} seconds (Ctrl-C to cancel)...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                try:
+                    while True:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(poll)
+                        if not exc.still_loaded():
+                            break
+                except KeyboardInterrupt:
+                    raise _WaitCancelled from None
+
+    return delete
 
 
 def _confirm_destructive(message: str, *, force: bool) -> None:
@@ -961,6 +1009,8 @@ def cmd_clean(args: argparse.Namespace) -> None:
 
     deleted = []
     errors = []
+    cancelled = False
+    delete = _patient_delete()
 
     for entry, session, provider in work:
         out_entry = {
@@ -980,8 +1030,12 @@ def cmd_clean(args: argparse.Namespace) -> None:
             continue
 
         try:
-            provider.delete_session(session)
+            delete(provider, session)
             remove_view(session.id)
+        except _WaitCancelled:
+            print("Cancelled. The remaining sessions were kept.", file=sys.stderr)
+            cancelled = True
+            break
         except Exception as exc:
             out_entry["error"] = str(exc)
             errors.append(out_entry)
@@ -997,9 +1051,11 @@ def cmd_clean(args: argparse.Namespace) -> None:
     }
     if errors:
         out["errors"] = errors
+    if cancelled:
+        out["cancelled"] = True
 
     _json_out(out)
-    if any("history_error" in d for d in deleted):
+    if cancelled or any("history_error" in d for d in deleted):
         raise SystemExit(1)
 
 
@@ -1264,7 +1320,10 @@ def cmd_delete(args: argparse.Namespace) -> None:
         return
 
     try:
-        provider.delete_session(session)
+        _patient_delete()(provider, session)
+    except _WaitCancelled:
+        print("Cancelled. Nothing was deleted.", file=sys.stderr)
+        raise SystemExit(1) from None
     except Exception as exc:
         print(f"Delete failed: {exc}", file=sys.stderr)
         raise SystemExit(1)
