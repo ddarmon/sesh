@@ -533,7 +533,10 @@ def _resolve_export_source(args: argparse.Namespace):
     return _load_session_messages(matches[0], args)
 
 
-def _resolve_subagents(session, args, *, include_tools, include_thinking, include_hidden=False):
+def _resolve_subagents(
+    session, args, *, include_tools, include_thinking, include_hidden=False,
+    include_tool_calls=False,
+):
     """Discover and load provider-native sub-agent threads for view/export.
 
     Returns a list of ``(SubagentMeta, filtered interior messages)`` pairs, or
@@ -565,6 +568,7 @@ def _resolve_subagents(session, args, *, include_tools, include_thinking, includ
             interior = filter_messages(
                 interior,
                 include_tools=include_tools,
+                include_tool_calls=include_tool_calls,
                 include_thinking=include_thinking,
                 include_system=include_hidden,
             )
@@ -1418,77 +1422,226 @@ def cmd_resume(args: argparse.Namespace) -> None:
     os.execvp(binary_path, cmd_args)
 
 
-def cmd_export(args: argparse.Namespace) -> None:
-    """Export a session to Markdown or JSON, to stdout or a file."""
+# Meaning of one ``export --batch`` output line. Programs check this number, so
+# raise it when a field changes meaning or goes away, not when one is added.
+BATCH_FORMAT = 1
+
+
+def _message_dict(m) -> dict:
+    # Also part of the --batch line format: see BATCH_FORMAT before changing it.
+    entry = {
+        "role": m.role,
+        "content": m.content,
+        "content_type": m.content_type,
+        "timestamp": m.timestamp.isoformat() if m.timestamp else None,
+        "tool_name": m.tool_name,
+    }
+    if m.tool_input:
+        entry["tool_input"] = m.tool_input
+    if m.tool_output:
+        entry["tool_output"] = m.tool_output
+    if m.thinking:
+        entry["thinking"] = m.thinking
+    if m.is_system:
+        entry["hidden"] = True
+    if m.label:
+        entry["label"] = m.label
+    return entry
+
+
+def _subagent_dict(meta, interior) -> dict:
+    return {
+        "agent_id": meta.agent_id,
+        "description": meta.description,
+        "agent_type": meta.agent_type,
+        "workflow_id": meta.workflow_id,
+        "is_fork": meta.is_fork,
+        "tool_use_id": meta.tool_use_id,
+        "message_count": meta.message_count,
+        "output_tokens": meta.output_tokens,
+        "messages": [_message_dict(m) for m in interior],
+    }
+
+
+def _export_flags(args: argparse.Namespace) -> dict[str, bool]:
+    """Which content the export flags ask for, beyond ordinary messages."""
+    full = getattr(args, "full", False)
+    flags = {
+        "include_tools": getattr(args, "include_tools", False) or full,
+        "include_tool_calls": getattr(args, "include_tool_calls", False),
+        "include_thinking": getattr(args, "include_thinking", False) or full,
+        "include_hidden": getattr(args, "include_hidden", False),
+    }
+    if getattr(args, "summary", False) and any(flags.values()):
+        print("--summary cannot be combined with --full or --include-*.", file=sys.stderr)
+        raise SystemExit(1)
+    return flags
+
+
+def _export_filter(args: argparse.Namespace):
+    """The message filter that the export flags ask for."""
     from sesh.models import filter_messages
 
+    flags = _export_flags(args)
+    flags["include_system"] = flags.pop("include_hidden")
+    if getattr(args, "summary", False):
+        return lambda messages: [m for m in filter_messages(messages) if m.role == "user"]
+    return lambda messages: filter_messages(messages, **flags)
+
+
+def _read_batch_requests(stream) -> list[tuple[str, str, str | None]]:
+    """Read ``{"provider", "id", "host"}`` lines; repeats are answered once.
+
+    Other fields are ignored, so rows of ``sesh sessions`` can be passed as
+    they are. A malformed line fails the whole batch before any output: the
+    caller has a bug, unlike a session that has gone since it was listed.
+    """
+    requests: dict[tuple[str, str, str | None], None] = {}
+    try:
+        lines = stream.readlines()
+    except UnicodeDecodeError as exc:
+        print(f"--batch: standard input is not valid text ({exc}).", file=sys.stderr)
+        raise SystemExit(1)
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            key = (row["provider"], row["id"], row.get("host"))
+            if not (isinstance(key[0], str) and isinstance(key[1], str)
+                    and (key[2] is None or isinstance(key[2], str))):
+                raise TypeError
+        except (ValueError, TypeError, KeyError, AttributeError):
+            print(
+                f"--batch: line {number} of standard input is not a JSON object "
+                'with "provider" and "id" (and optionally "host").',
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        requests[key] = None
+    return list(requests)
+
+
+def _cmd_export_batch(args: argparse.Namespace) -> None:
+    """Export the sessions listed on stdin, one JSON line per stored copy."""
+    for given, name in (
+        (args.session_id is not None, "a session ID"),
+        (getattr(args, "file", None), "--file"),
+        (getattr(args, "provider", None), "--provider"),
+        (getattr(args, "output", None), "--output (redirect stdout instead)"),
+        (args.output_format not in (None, "json"), f"--format {args.output_format}"),
+    ):
+        if given:
+            print(f"--batch cannot be combined with {name}.", file=sys.stderr)
+            raise SystemExit(1)
+    keep = _export_filter(args)
+    if sys.stdin.isatty():
+        print("--batch reads the sessions to export from standard input, "
+              "one JSON object per line.", file=sys.stderr)
+        raise SystemExit(1)
+    requests = _read_batch_requests(sys.stdin)
+    if not requests:
+        return
+
+    from sesh.cache import _dict_to_session
+    from sesh.read_errors import collect, describe
+
+    rows: dict[tuple[str, str], list[dict]] = {}
+    for row in _refresh_index(args)["sessions"]:
+        rows.setdefault((row["provider"], row["id"]), []).append(row)
+
+    # One provider object per host for the whole run. Some scan every file of
+    # the provider before the first load, which must not repeat per session.
+    providers: dict = {}
+    agg_root = _aggregation_root(args)
+    with_agents = not (getattr(args, "no_agents", False) or getattr(args, "summary", False))
+
+    def write(provider, sid, host, fields) -> None:
+        record = {"format": BATCH_FORMAT, "provider": provider, "id": sid, "host": host}
+        sys.stdout.write(json.dumps({**record, **fields}) + "\n")
+
+    def load(row) -> dict:
+        session = _dict_to_session(row)
+        if row.get("source_path") and not os.path.exists(row["source_path"]):
+            raise FileNotFoundError("transcript no longer exists")
+        key = (session.host, session.provider)
+        if key not in providers:
+            providers[key] = _provider_for_session(session, agg_root)
+        provider = providers[key]
+        with collect() as problems:
+            messages = provider.get_messages(session)
+        if problems:  # some or all of the transcript is missing from messages
+            return {"error": problems[0]}
+        fields = {"messages": [_message_dict(m) for m in keep(messages)]}
+        if with_agents and hasattr(provider, "load_subagents"):
+            # A broken sub-agent file must not cost the session itself.
+            try:
+                with collect() as problems:
+                    loaded = provider.load_subagents(session)
+                agents = [_subagent_dict(meta, keep(interior)) for meta, interior in loaded]
+                if agents:
+                    fields["subagents"] = agents
+                if problems:
+                    fields["subagents_error"] = problems[0]
+            except Exception as exc:
+                fields["subagents_error"] = describe(exc)
+        return fields
+
+    try:
+        for provider, sid, host in requests:
+            seen = set()
+            for row in rows.get((provider, sid), []):
+                if host is not None and row.get("host") != host:
+                    continue
+                source = row.get("source_path")
+                copy = (row.get("host"), os.path.realpath(source) if source else None)
+                if source and copy in seen:  # the same file through a symlink
+                    continue
+                seen.add(copy)
+                try:
+                    fields = load(row)
+                except Exception as exc:
+                    fields = {"error": describe(exc)}
+                # As `sesh sessions` gives them, and on errors too, so that a
+                # caller can tell the copies of a session apart.
+                about = {k: row.get(k) for k in ("project_path", "summary", "model", "timestamp")}
+                write(provider, sid, row.get("host"), {**about, **fields})
+            if not seen:
+                write(provider, sid, host, {"error": "session not found"})
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader stopped early. Keep Python's exit from raising it again.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        raise SystemExit(1) from None
+
+
+def cmd_export(args: argparse.Namespace) -> None:
+    """Export a session to Markdown or JSON, to stdout or a file."""
+    if getattr(args, "batch", False):
+        _cmd_export_batch(args)
+        return
+
+    keep = _export_filter(args)
     session, messages = _resolve_export_source(args)
+    output_format = args.output_format or "md"
+    messages = keep(messages)
+    subagents = []
+    if not getattr(args, "summary", False):
+        subagents = _resolve_subagents(session, args, **_export_flags(args))
 
-    include_tools = getattr(args, "include_tools", False) or getattr(args, "full", False)
-    include_thinking = getattr(args, "include_thinking", False) or getattr(args, "full", False)
-    include_hidden = getattr(args, "include_hidden", False)
-
-    messages = filter_messages(
-        messages,
-        include_tools=include_tools,
-        include_thinking=include_thinking,
-        include_system=include_hidden,
-    )
-
-    subagents = _resolve_subagents(
-        session,
-        args,
-        include_tools=include_tools,
-        include_thinking=include_thinking,
-        include_hidden=include_hidden,
-    )
-
-    if args.output_format == "json":
-        def _serialize(m):
-            entry = {
-                "role": m.role,
-                "content": m.content,
-                "content_type": m.content_type,
-                "timestamp": m.timestamp.isoformat() if m.timestamp else None,
-                "tool_name": m.tool_name,
-            }
-            if m.tool_input:
-                entry["tool_input"] = m.tool_input
-            if m.tool_output:
-                entry["tool_output"] = m.tool_output
-            if m.thinking:
-                entry["thinking"] = m.thinking
-            if m.is_system:
-                entry["hidden"] = True
-            if m.label:
-                entry["label"] = m.label
-            return entry
-
+    if output_format == "json":
         payload = {
             "session_id": session.id,
             "provider": session.provider.value,
             "project_path": session.project_path,
             "model": session.model,
             "timestamp": session.timestamp.isoformat(),
-            "messages": [_serialize(m) for m in messages],
+            "messages": [_message_dict(m) for m in messages],
         }
         if subagents:
-            payload["subagents"] = [
-                {
-                    "agent_id": meta.agent_id,
-                    "description": meta.description,
-                    "agent_type": meta.agent_type,
-                    "workflow_id": meta.workflow_id,
-                    "is_fork": meta.is_fork,
-                    "tool_use_id": meta.tool_use_id,
-                    "message_count": meta.message_count,
-                    "output_tokens": meta.output_tokens,
-                    "messages": [_serialize(m) for m in interior],
-                }
-                for meta, interior in subagents
-            ]
+            payload["subagents"] = [_subagent_dict(meta, interior) for meta, interior in subagents]
         content = json.dumps(payload, indent=2) + "\n"
-    elif args.output_format == "html":
+    elif output_format == "html":
         from sesh.export import format_session_html
 
         content = format_session_html(session, messages, subagents)
@@ -1514,7 +1667,7 @@ def cmd_export(args: argparse.Namespace) -> None:
         "exported": {
             "session_id": session.id,
             "provider": session.provider.value,
-            "format": args.output_format,
+            "format": output_format,
             "path": str(out_path),
             "bytes": len(content.encode("utf-8")),
         }
@@ -2193,14 +2346,16 @@ def main() -> None:
     # export
     p_export = sub.add_parser(
         "export",
-        help="Export a session to Markdown or JSON",
+        help="Export a session, or many with --batch",
         description=(
             "Export all messages from a session to stdout, or to a file with "
             "-o/--output. Accepts a session ID or the literal 'last' for the "
             "most recently active session (with --provider, 'last' is scoped "
             "to that provider), or --file to render a loose Claude transcript "
             ".jsonl by path with no index entry. System messages are excluded. "
-            "Default format is Markdown; use --format json for JSON."
+            "Default format is Markdown; use --format json for JSON. With "
+            "--batch, exports every session listed on standard input in one "
+            "run, as one JSON object per line."
         ),
     )
     p_export.add_argument(
@@ -2209,7 +2364,7 @@ def main() -> None:
         default=None,
         help=(
             "The session ID to export, or 'last' for the most recent session; "
-            "omit when using --file"
+            "omit when using --file or --batch"
         ),
     )
     p_export.add_argument(
@@ -2241,7 +2396,7 @@ def main() -> None:
         "--format",
         dest="output_format",
         choices=["md", "json", "html"],
-        default="md",
+        default=None,
         help=(
             "Output format: md (Markdown, default), json, or html "
             "(self-contained page with Markdown, code highlighting, and LaTeX)"
@@ -2251,6 +2406,27 @@ def main() -> None:
         "--include-tools",
         action="store_true",
         help="Include tool call and result messages",
+    )
+    p_export.add_argument(
+        "--include-tool-calls",
+        action="store_true",
+        help="Include tool calls without their results, which are much larger",
+    )
+    p_export.add_argument(
+        "--summary",
+        action="store_true",
+        help="Export only user messages, without sub-agents",
+    )
+    p_export.add_argument(
+        "--batch",
+        action="store_true",
+        help=(
+            "Read sessions from standard input, one JSON object per line with "
+            "provider, id and optionally host (rows of 'sesh sessions "
+            "--ungrouped' work as they are), and print one JSON object per "
+            "line. A session that cannot be read gets an error field. One "
+            "stored in several files gets a line for each"
+        ),
     )
     p_export.add_argument(
         "--include-thinking",

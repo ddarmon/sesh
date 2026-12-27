@@ -40,6 +40,7 @@ from pathlib import Path
 
 from sesh.models import Message, MoveReport, Provider, SessionMeta, system_prompt_message
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 
 CLINE_DIR = Path.home() / ".cline"
 CLINE_DATA_DIR = CLINE_DIR / "data"
@@ -113,7 +114,8 @@ def _load_json(path: Path) -> dict | None:
     try:
         with open(path) as f:
             data = json.load(f)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        note(exc)
         return None
     return data if isinstance(data, dict) else None
 

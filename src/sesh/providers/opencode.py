@@ -81,6 +81,7 @@ from pathlib import Path
 
 from sesh.models import Message, MoveReport, Provider, SessionMeta, SubagentMeta
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 from sesh.providers.claude import _is_system_message
 
 OPENCODE_DATA_DIR = Path.home() / ".local" / "share" / "opencode"
@@ -107,7 +108,10 @@ def _load_json(path: Path) -> dict | None:
     try:
         with open(path) as f:
             data = json.load(f)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    except OSError as exc:
+        note(exc)
+        return None
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -578,7 +582,8 @@ class OpencodeProvider(SessionProvider):
         db_path = Path(session.source_path)
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            note(exc)
             return []
 
         loaded: list[tuple[SubagentMeta, list[Message]]] = []
@@ -630,7 +635,8 @@ class OpencodeProvider(SessionProvider):
             return conn.execute(
                 "SELECT 1 FROM session_v2 WHERE id = ?", (session_id,)
             ).fetchone() is not None
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            note(exc)
             return False
 
     @staticmethod
@@ -1139,7 +1145,8 @@ class OpencodeProvider(SessionProvider):
     def _get_messages_db(self, db_path: Path, session_id: str) -> list[Message]:
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            note(exc)
             return []
 
         try:
@@ -1173,8 +1180,8 @@ class OpencodeProvider(SessionProvider):
                     continue
                 if isinstance(info, dict):
                     messages.extend(_v2_message_to_messages(mtype, info))
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as exc:
+            note(exc)
         return messages
 
     def _get_messages_db_v1(
@@ -1211,8 +1218,8 @@ class OpencodeProvider(SessionProvider):
                     time_obj.get("created") if isinstance(time_obj, dict) else None
                 )
                 messages.extend(_part_to_messages(role, ts, part))
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as exc:
+            note(exc)
         return messages
 
     def _get_messages_storage(self, info_file: Path, session_id: str) -> list[Message]:

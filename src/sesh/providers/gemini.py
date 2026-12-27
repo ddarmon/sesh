@@ -44,6 +44,7 @@ from pathlib import Path
 from sesh.models import Message, Provider, SessionMeta
 from sesh.prompt_history import HistoryReport, remove_json_array_entries
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 
 GEMINI_DIR = Path.home() / ".gemini"
 TMP_DIR = GEMINI_DIR / "tmp"
@@ -324,7 +325,8 @@ class GeminiProvider(SessionProvider):
         try:
             with open(file_path) as f:
                 data = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError) as exc:
+            note(exc)
             return []
         if not isinstance(data, dict):
             return []

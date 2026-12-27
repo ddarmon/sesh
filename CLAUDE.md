@@ -706,6 +706,15 @@ On the CLI, `sesh export` writes to stdout by default; pass
 and `html` formats). On success the command prints a small JSON
 confirmation (`{"exported": {...}}`) to stdout instead of the transcript.
 
+**Bulk export** (`sesh export --batch`, `_cmd_export_batch`) is the supported
+way for other programs to read many sessions: JSON lines in, JSON lines out.
+Its line format is an interface. Adding a field is fine; raise `BATCH_FORMAT`
+when one changes meaning or goes away. It keeps one provider object per host
+for the run, because Codex and agy scan every file before loading sub-agents.
+Do not build one per session. A provider's message loader that skips something
+it cannot read must call `sesh.read_errors.note`, or batch export reports an
+unreadable session as an empty one. See `.plans/active/2026-12-27-bulk-export.md`.
+
 ## HTML rendering (`export --format html` + `view`)
 
 `sesh export --format html` and the `sesh view <id>` convenience
@@ -1044,7 +1053,8 @@ the index, then query it.
 | `sesh delete <id\|last> [--provider NAME] [--session-only] [--history] [--force] [--dry-run]`             | Delete a session (and its panel) by ID, or the most recent with `last` |
 | `sesh clean <query>\|--empty [--history] [--force] [--dry-run]`                                           | Delete sessions matching a search query, or all empty sessions |
 | `sesh resume <id\|last> [--provider NAME]`                                                                | Resume a session in its provider's CLI   |
-| `sesh export <id\|last> [--provider NAME] [--format md/json/html] [-o FILE] [--include-tools] [--include-thinking] [--full] [--include-hidden] [--no-agents]` | Export a session to Markdown, JSON, or HTML |
+| `sesh export <id\|last> [--provider NAME] [--format md/json/html] [-o FILE] [--include-tools] [--include-tool-calls] [--include-thinking] [--full] [--include-hidden] [--no-agents] [--summary]` | Export a session to Markdown, JSON, or HTML |
+| `sesh export --batch [content flags]`                                                                     | Export the sessions listed on stdin, one JSON object per line |
 | `sesh view <id\|last> [--provider NAME] [--include-tools] [--include-thinking] [--full] [--include-hidden] [--no-agents] [--no-open]` | Render a session as HTML and open it in the browser |
 | `sesh follow <id\|last> [--provider NAME] [--include-tools] [--include-thinking] [--full] [--include-hidden] [--no-agents] [--no-open]` | Open a live-updating browser view until Ctrl-C |
 | `sesh move <old> <new> [--metadata-only] [--dry-run]`                                                     | Move project path and update metadata    |

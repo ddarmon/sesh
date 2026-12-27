@@ -25,6 +25,7 @@ from sesh.models import (
 )
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 from sesh.providers.claude_requests import InjectedMessage, RequestLog
 from sesh.providers.history import active_ancestor_ids
 
@@ -1102,7 +1103,8 @@ def _probe_agent_session_id(
                 sid = entry.get("sessionId")
                 if sid:
                     return sid
-    except OSError:
+    except OSError as exc:
+        note(exc)
         return None
     return None
 
@@ -1175,7 +1177,8 @@ def _parse_agent_file(agent_file: Path) -> tuple[dict, list[Message]] | None:
                     pending_command, msg, _is_meta(entry), new
                 )
                 messages.extend(new)
-    except OSError:
+    except OSError as exc:
+        note(exc)
         return None
 
     messages.sort(
@@ -1355,6 +1358,7 @@ class ClaudeProvider(SessionProvider):
         # the active branch. A request named only off-branch was rewound.
         request_refs: set[str] = set()
         active_refs: set[str] = set()
+        found = False
         for jsonl_file in jsonl_files:
             try:
                 with open(jsonl_file) as f:
@@ -1371,6 +1375,7 @@ class ClaudeProvider(SessionProvider):
 
                         if entry.get("sessionId") != session.id:
                             continue
+                        found = True
                         if entry.get("type") == "api-request-shape":
                             text = _shape_system_text(entry)
                             if text and (not prompts or prompts[-1].content != text):
@@ -1401,8 +1406,11 @@ class ClaudeProvider(SessionProvider):
                             pending_command, msg, _is_meta(entry), new
                         )
                         messages.extend(new)
-            except OSError:
+            except OSError as exc:
+                note(exc)
                 continue
+        if not found:
+            note("no transcript with this session's records")
 
         # The first request is logged after the prompt that caused it, so the
         # first system prompt is placed ahead of everything rather than sorted;

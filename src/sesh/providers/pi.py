@@ -22,6 +22,7 @@ from pathlib import Path
 
 from sesh.models import Message, MoveReport, Provider, SessionMeta, system_prompt_message
 from sesh.providers import SessionProvider
+from sesh.read_errors import note
 from sesh.providers.claude import SYSTEM_PREFIXES, _is_system_message
 from sesh.providers.history import active_ancestor_ids
 
@@ -416,7 +417,8 @@ class PiProvider(SessionProvider):
                                 tool_output=result_str,
                                 content_type="tool_result",
                             ))
-        except OSError:
+        except OSError as exc:
+            note(exc)
             return first_prompt + messages
 
         messages.sort(key=lambda m: m.timestamp or datetime.min.replace(tzinfo=timezone.utc))
