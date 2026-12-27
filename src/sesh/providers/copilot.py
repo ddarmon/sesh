@@ -18,7 +18,7 @@ from sesh.models import (
 )
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
-from sesh.textio import open_exact, open_text, replace_file
+from sesh.textio import open_exact, open_text, replace_file, skips_damaged_file
 
 COPILOT_DIR = Path.home() / ".copilot" / "session-state"
 
@@ -375,6 +375,7 @@ class CopilotProvider(SessionProvider):
 
         return self._index
 
+    @skips_damaged_file
     def _parse_session_dir(self, session_dir: Path) -> dict | None:
         """Parse a Copilot session directory to extract metadata."""
         yaml_path = session_dir / "workspace.yaml"

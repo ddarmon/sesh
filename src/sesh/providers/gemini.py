@@ -45,7 +45,7 @@ from sesh.models import Message, Provider, SessionMeta
 from sesh.prompt_history import HistoryReport, remove_json_array_entries
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
-from sesh.textio import open_text
+from sesh.textio import open_text, skips_damaged_file
 
 GEMINI_DIR = Path.home() / ".gemini"
 TMP_DIR = GEMINI_DIR / "tmp"
@@ -473,6 +473,7 @@ class GeminiProvider(SessionProvider):
             self._path_to_dirs[project_path] = dirs
         return dirs
 
+    @skips_damaged_file
     def _parse_session_file(self, file_path: Path) -> dict | None:
         """Extract metadata from a single Gemini session JSON file."""
         try:

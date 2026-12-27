@@ -216,9 +216,9 @@ def _dry_run_cursor(old_path: str, new_path: str) -> MoveReport:
                 continue
             try:
                 data = json.loads(workspace_json.read_text())
-            except (json.JSONDecodeError, OSError):
+            except (ValueError, OSError):
                 continue
-            if data.get("folder") == old_uri:
+            if isinstance(data, dict) and data.get("folder") == old_uri:
                 files_modified += 1
 
     scan_chats_dir: Path | None = None

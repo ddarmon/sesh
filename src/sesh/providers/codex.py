@@ -20,7 +20,7 @@ from sesh.models import (
 from sesh.prompt_history import HistoryReport, remove_jsonl_entries
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
-from sesh.textio import dump_line, open_exact, open_text, replace_file
+from sesh.textio import dump_line, open_exact, open_text, replace_file, skips_damaged_file
 from sesh.providers.codex_store import (
     CodexStoreError,
     delete_session_data,
@@ -111,7 +111,7 @@ def _rewrite_codex_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> bool
                     payload["cwd"] = new_path
                     entry = entry.copy()
                     entry["payload"] = payload
-                    line = json.dumps(entry) + "\n"
+                    line = dump_line(entry, line)
                     output.append(line)
                     modified = True
                     continue
@@ -144,7 +144,7 @@ def _rewrite_codex_jsonl(jsonl_file: Path, old_path: str, new_path: str) -> bool
                         entry["payload"] = payload
 
             if entry_changed:
-                line = json.dumps(entry) + "\n"
+                line = dump_line(entry, line)
                 output.append(line)
                 modified = True
                 continue
@@ -770,6 +770,7 @@ class CodexProvider(SessionProvider):
         return self._index
 
     @staticmethod
+    @skips_damaged_file
     def _read_session_header(file_path: Path) -> dict | None:
         """Read only a rollout's first-line session metadata payload."""
         try:
@@ -791,6 +792,7 @@ class CodexProvider(SessionProvider):
             isinstance(source, dict) and isinstance(source.get("subagent"), dict)
         )
 
+    @skips_damaged_file
     def _parse_session_file(self, file_path: Path) -> dict | None:
         """Parse a Codex JSONL file to extract session metadata."""
         try:

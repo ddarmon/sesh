@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from sesh import move
+from sesh.cache import SessionCache
 from sesh.discovery import _run_discovery, discover_all
 from sesh.models import encode_claude_path, encode_cursor_path
 from sesh.providers.claude import ClaudeProvider
@@ -117,6 +119,124 @@ def test_moving_a_project_keeps_bad_bytes(tmp_path, make, provider):
         (file,) = (tmp_path / ".pi").rglob("*.jsonl")
     data = file.read_bytes()
     assert data.endswith(extra) and b"/new" in data and b"/old" not in data
+
+
+CWD_TEXT = '{"type": "response_item", "payload": {"content": [{"text": "<cwd>%s</cwd> caf\u00e9 '
+
+
+@pytest.mark.parametrize("make, provider, record", [
+    (codex, CodexProvider,
+     '{"type": "session_meta", "payload": {"cwd": "%s", "x": "caf\u00e9 BAD \\ud83d"}}'),
+    (codex, CodexProvider, CWD_TEXT + 'BAD \\ud83d"}]}}'),
+    (pi, PiProvider, '{"type": "session", "cwd": "%s", "x": "caf\u00e9 BAD \\ud83d"}'),
+])
+def test_changed_codex_and_pi_records_keep_their_bad_bytes(tmp_path, make, provider, record):
+    file = make(tmp_path, BAD, "/old")
+    data = record.encode().replace(b"BAD", b"\xff") + b"\n"
+    file.write_bytes(data.replace(b"%s", b"/old"))
+    assert provider(base_dir=tmp_path).move_project("/old", "/new").success
+    if make is pi:
+        (file,) = (tmp_path / ".pi").rglob("*.jsonl")
+    assert file.read_bytes() == data.replace(b"%s", b"/new")
+
+
+@pytest.mark.parametrize("damage", [b"\xff", b"[1]", b"{"])
+def test_cursor_move_passes_over_a_damaged_workspace_file(tmp_cursor_dirs, monkeypatch, damage):
+    storage = tmp_cursor_dirs["workspace_storage"]
+    monkeypatch.setattr(move, "WORKSPACE_STORAGE", storage)
+    write(storage / "a" / "workspace.json", damage)
+    good = write(storage / "b" / "workspace.json", b'{"folder": "file:///old"}')
+    write(storage / "c" / "workspace.json", damage)
+    assert move._dry_run_cursor("/old", "/new").files_modified == 1
+    report = CursorProvider().move_project("/old", "/new")
+    assert report.success and report.files_modified == 1
+    assert json.loads(good.read_bytes())["folder"] == "file:///new"
+
+
+@pytest.mark.parametrize("make, needs", [
+    (claude, move._claude_file_needs_cwd_rewrite), (codex, move._codex_file_needs_rewrite),
+    (pi, move._pi_file_needs_rewrite)])
+def test_dry_run_reads_damaged_files(tmp_path, make, needs):
+    file = make(tmp_path, BAD, "/old")
+    file.write_bytes(file.read_bytes() + b'{"x": "\xff"}\n[1]\n')
+    assert needs(file, "/old") and not needs(file, "/other")
+    file.write_bytes(b"[1]\n" + b'"\xff"\n')
+    assert not needs(file, "/old")
+
+
+def test_a_session_with_a_damaged_line_is_not_called_empty(tmp_path):
+    file = claude(tmp_path, BAD, "/p")
+    command = {"type": "user", "sessionId": BAD, "cwd": "/p", "timestamp": TS, "uuid": "c",
+               "message": {"role": "user", "content": "<command-name>/model</command-name>"}}
+    provider = ClaudeProvider(base_dir=tmp_path)
+    for data, empty in ((lines(command), True), (lines(command) + b'{"type": "user", \xff\n', False)):
+        file.write_bytes(data)
+        (session,) = provider.get_sessions(next(provider.discover_projects())[0])
+        assert session.is_empty is empty
+
+
+HUGE, DEEP = b'{"x": ' + b"9" * 5000 + b"}\n", b"[" * 200_000 + b"\n"
+WRONG_TYPES = [
+    (claude, lines({"sessionId": BAD, "cwd": {"a": 1}, "timestamp": TS})),
+    (codex, lines({"type": "session_meta", "payload": "x"})),
+    (codex, lines({"type": "session_meta", "payload": {"id": 5, "cwd": "/a"}})),
+    (codex, lines({"type": "session_meta", "payload": {"id": "x", "cwd": ["/a"]}})),
+    (codex, lines({"type": "session_meta", "payload": {"id": "x", "cwd": "/a"}},
+                  {"type": "event_msg", "payload": {"type": "token_count", "info": "x"}})),
+    (copilot, lines({"type": "user.message", "data": None})),
+    (copilot, lines({"type": "user.message", "data": {"content": {"a": 1}}})),
+    (pi, lines({"type": "session", "id": "x", "cwd": 5})),
+    (gemini, b'{"sessionId": 5, "messages": 5}'),
+] + [(make, junk) for make in (claude, codex, copilot, pi, gemini) for junk in (HUGE, DEEP)]
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("make, data", WRONG_TYPES)
+def test_unexpected_content_costs_at_most_its_project(tmp_path, tmp_cache_dir, make, data, cached):
+    home = tmp_path / "agg" / "host"
+    make(home, GOOD, "/good")
+    for sid, cwd in ((BAD, "/a"), (BAD[:-1] + "c", "/z")):
+        make(home, sid, cwd).write_bytes(data)
+    cache = SessionCache() if cached else None
+    _projects, sessions = discover_all(cache, aggregation_root=tmp_path / "agg")
+    assert GOOD in {s.id for group in sessions.values() for s in group}
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("make, data", [
+    # Claude indexes a project at a time, so only its object-valued cwd is here.
+    case for case in WRONG_TYPES if case[0] is not claude or case[1] not in (HUGE, DEEP)])
+def test_unexpected_content_spares_the_same_project(tmp_path, tmp_cache_dir, make, data, cached):
+    home = tmp_path / "agg" / "host"
+    make(home, GOOD, "/p")
+    for sid in ("019a0000-0000-7000-8000-000000000001", BAD):  # listed before and after it
+        make(home, sid, "/p").write_bytes(data)
+    cache = SessionCache() if cached else None
+    _projects, sessions = discover_all(cache, aggregation_root=tmp_path / "agg")
+    assert GOOD in {s.id for group in sessions.values() for s in group}
+
+
+@pytest.mark.parametrize("damage", [b"\xff", b"[1]", b'{"folder": 5}'])
+def test_damaged_cursor_workspace_file_hides_nothing(tmp_path, damage):
+    home = tmp_path / "agg" / "host"
+    cursor(home, GOOD, "/my-project")
+    storage = CursorProvider(base_dir=home)._workspace_storage
+    for name in ("a", "z"):
+        write(storage / name / "workspace.json", damage)
+    _projects, sessions = discover_all(aggregation_root=tmp_path / "agg")
+    assert list(sessions) == ["host::/my-project"]
+
+
+@pytest.mark.parametrize("data", [
+    b'{"id": 5, "directory": "/a"}', b'{"id": "x", "directory": ["/a"]}',
+    b'{"id": "x", "directory": "/a", "title": 5}', HUGE, DEEP])
+def test_unexpected_opencode_file_costs_only_itself(tmp_path, data):
+    sessions = tmp_path / "agg/host/.local/share/opencode/storage/session/x"
+    write(sessions / "a.json", data)
+    write(sessions / "good.json", json.dumps({"id": GOOD, "directory": "/good"}).encode())
+    write(sessions / "z.json", data)
+    _projects, found = discover_all(aggregation_root=tmp_path / "agg")
+    assert GOOD in {s.id for group in found.values() for s in group}
 
 
 def test_a_changed_record_keeps_its_own_bad_bytes(tmp_path):

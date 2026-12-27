@@ -21,7 +21,7 @@ from pathlib import Path
 from sesh.models import Message, MoveReport, Provider, SessionMeta, system_prompt_message
 from sesh.providers import SessionProvider
 from sesh.read_errors import note
-from sesh.textio import dump_line, open_exact, open_text, replace_file
+from sesh.textio import dump_line, open_exact, open_text, replace_file, skips_damaged_file
 from sesh.providers.claude import SYSTEM_PREFIXES, _is_system_message
 from sesh.providers.history import active_ancestor_ids
 
@@ -82,7 +82,7 @@ def _read_first_jsonl_entry(file_path: Path) -> dict | None:
                     continue
                 try:
                     return json.loads(stripped)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     return None
     except OSError:
         return None
@@ -97,7 +97,7 @@ def _extract_project_path(project_dir: Path) -> str | None:
         first = _read_first_jsonl_entry(jsonl_file)
         if first and isinstance(first, dict):
             cwd = first.get("cwd")
-            if cwd:
+            if cwd and isinstance(cwd, str):
                 return cwd
     return None
 
@@ -510,6 +510,7 @@ class PiProvider(SessionProvider):
 
         return None
 
+    @skips_damaged_file
     def _parse_session_file(
         self, file_path: Path, project_path: str
     ) -> dict | None:

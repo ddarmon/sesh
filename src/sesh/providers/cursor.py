@@ -45,7 +45,7 @@ def _stringify_tool_value(value) -> str:
 def _rewrite_workspace_json(workspace_json: Path, old_uri: str, new_uri: str) -> bool:
     """Rewrite a workspace.json folder URI atomically. Returns True if modified."""
     data = json.loads(workspace_json.read_text())
-    if data.get("folder") != old_uri:
+    if not isinstance(data, dict) or data.get("folder") != old_uri:
         return False
 
     data["folder"] = new_uri
@@ -646,7 +646,7 @@ class CursorProvider(SessionProvider):
                 try:
                     if _rewrite_workspace_json(workspace_json, old_uri, new_uri):
                         files_modified += 1
-                except (json.JSONDecodeError, OSError):
+                except (ValueError, OSError):
                     continue
 
         if chats_dir and chats_dir.is_dir():
