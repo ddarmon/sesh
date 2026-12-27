@@ -349,6 +349,10 @@ def cmd_sessions(args: argparse.Namespace) -> None:
         marked = load_bookmarks()
         sessions = [s for s in sessions if (s["provider"], s["id"]) in marked]
 
+    if not getattr(args, "ungrouped", False):
+        from sesh.panels import collapse, memberships
+        sessions = collapse(sessions, memberships(_aggregation_root(args)))
+
     limit = getattr(args, "limit", None)
     if limit is not None:
         sessions = sorted(sessions, key=_timestamp_sort_key, reverse=True)
@@ -358,6 +362,7 @@ def cmd_sessions(args: argparse.Namespace) -> None:
     out = []
     for s in sessions:
         out.append({
+            **{k: v for k, v in s.items() if k.startswith("panel_")},
             "id": s["id"],
             "project_path": s["project_path"],
             "provider": s["provider"],
@@ -714,6 +719,10 @@ def cmd_search(args: argparse.Namespace) -> None:
             "host": r.host,
             "agent_id": r.agent_id,
         })
+
+    if not getattr(args, "ungrouped", False):
+        from sesh.panels import collapse, memberships
+        out = collapse(out, memberships(_aggregation_root(args)), ranked=True)
 
     limit = getattr(args, "limit", None)
     if limit is not None:
@@ -1130,8 +1139,110 @@ def _resolve_session_matches(
     return matches
 
 
+def _delete_panel(args, session, index: dict, providers_map: dict) -> None:
+    """Delete every session of the panel ``session`` belongs to, and the panel."""
+    from sesh.cache import _dict_to_session
+    from sesh.panels import delete_panel, deletion_plan
+    from sesh.viewcache import remove_view
+
+    def plan(current: dict):
+        return deletion_plan(
+            session, {"": [_dict_to_session(s) for s in current["sessions"]]}
+        )
+
+    with_history = getattr(args, "history", False)
+    try:
+        group, found = plan(index)
+    except ValueError as exc:
+        print(f"Panel not deleted: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    missing = sorted(set(group["members"]) - found.keys())
+    info = {
+        "panel_id": group["id"],
+        "sessions": [
+            {
+                "session_id": item.id,
+                "provider": name,
+                "project_path": item.project_path,
+                "summary": item.summary,
+            }
+            for name, item in found.items()
+        ],
+        "skipped": missing,
+    }
+    pairs = [(providers_map[item.provider], item) for item in found.values()]
+
+    if args.dry_run:
+        out = {"would_delete_panel": info, "dry_run": True}
+        if with_history:
+            out["history"] = {
+                item.provider.value: _delete_history(provider, item, dry_run=True)
+                for provider, item in pairs
+            }
+        _json_out(out)
+        return
+
+    listing = "".join(f"  {name + ':':<10} {item.id}\n" for name, item in found.items())
+    if missing:
+        listing += f"  Not indexed, will be skipped: {', '.join(missing)}\n"
+    _confirm_destructive(
+        f"This session is part of a panel. About to delete the whole panel:\n"
+        f"  Summary:   {session.summary}\n"
+        + listing
+        + "  Also deletes the saved answers and the panel's work folders.\n"
+        + ("  Prompt history will also be removed.\n" if with_history else "")
+        + "Use --session-only to delete just the one session.\n"
+        "Delete the panel and these sessions?",
+        force=args.force,
+    )
+    if args.force:
+        print(
+            f"Deleting the whole panel {group['id']}: "
+            + ", ".join(f"{name} {item.id}" for name, item in found.items()),
+            file=sys.stderr,
+        )
+    if not with_history:
+        with_history = _prompt_for_history(pairs, force=args.force)
+
+    removed: list[str] = []
+    history: dict = {}
+    delete = _patient_delete()
+
+    def remove(item) -> None:
+        provider = providers_map[item.provider]
+        delete(provider, item)
+        removed.append(item.provider.value)
+        remove_view(item.id)
+        if with_history:
+            history[item.provider.value] = _delete_history(
+                provider, item, dry_run=False
+            )
+
+    try:
+        # The panel may have gained a member while the prompt was open.
+        if plan(index) != (group, found):
+            raise ValueError("Panel changed. Run the command again")
+        delete_panel(group, found, remove)
+    except _WaitCancelled:
+        # Codex goes first, so nothing else was deleted before the wait.
+        print("Cancelled. Nothing was deleted.", file=sys.stderr)
+        raise SystemExit(1) from None
+    except (Exception, KeyboardInterrupt) as exc:
+        done = ", ".join(removed) or "none"
+        reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else exc
+        print(f"Delete stopped: {reason}. Sessions deleted: {done}", file=sys.stderr)
+        raise SystemExit(1)
+
+    out = {"deleted_panel": info}
+    if with_history:
+        out["history"] = history
+    _json_out(out)
+    if any("history_error" in report for report in history.values()):
+        raise SystemExit(1)
+
+
 def cmd_delete(args: argparse.Namespace) -> None:
-    """Delete a single session by ID, or the most recent one with ``last``."""
+    """Delete a session (or its whole panel) by ID, or the latest with ``last``."""
     _refuse_in_aggregation(args, "delete")
     index = _refresh_index(args)
 
@@ -1192,6 +1303,24 @@ def cmd_delete(args: argparse.Namespace) -> None:
         )
         raise SystemExit(1)
 
+    panel_note = ""
+    if not getattr(args, "session_only", False):
+        from sesh.panels import memberships
+
+        if (session.host, session.provider.value, session.id) in memberships():
+            if not args.provider:
+                _delete_panel(args, session, index, providers_map)
+                return
+            # A provider filter must never widen the delete to other providers.
+            # Name the ID: without --provider, 'last' can be another session.
+            panel_note = (
+                "This session is part of a panel. --provider deletes only this "
+                "session and keeps the rest of the panel.\n"
+                f"To delete the whole panel instead: sesh delete {session.id}\n"
+            )
+    if panel_note and (args.force or args.dry_run):
+        print(panel_note, end="", file=sys.stderr)
+
     if not args.dry_run:
         _confirm_destructive(
             f"About to delete session:\n"
@@ -1200,6 +1329,7 @@ def cmd_delete(args: argparse.Namespace) -> None:
             f"  Summary:   {session_data['summary']}\n"
             f"  Timestamp: {session_data['timestamp']}\n"
             + ("  History:   prompt history will also be removed\n" if with_history else "")
+            + panel_note
             + "Delete this session?",
             force=args.force,
         )
@@ -1728,6 +1858,8 @@ def main() -> None:
             "and --limit to narrow results."
         ),
     )
+    p_sessions.add_argument("--ungrouped", action="store_true",
+                         help="Show every native panel member separately")
     p_sessions.add_argument(
         "--project",
         metavar="PATH",
@@ -1879,6 +2011,8 @@ def main() -> None:
             "no prior 'sesh refresh' is needed."
         ),
     )
+    p_search.add_argument("--ungrouped", action="store_true",
+                         help="Show every native panel member separately")
     p_search.add_argument(
         "query",
         help="The search term or regex pattern",
@@ -1943,7 +2077,8 @@ def main() -> None:
             "Search for sessions using ripgrep and delete all matches. "
             "Use --dry-run to preview what would be deleted without making changes. "
             "Supports Claude, Codex, Cursor, Copilot, pi, Gemini, opencode, Cline, and Antigravity "
-            "sessions."
+            "sessions. Each match is deleted on its own: a sesh-panel panel's "
+            "other sessions and saved answers are kept."
         ),
     )
     p_clean.add_argument(
@@ -1982,14 +2117,23 @@ def main() -> None:
     # delete
     p_delete = sub.add_parser(
         "delete",
-        help="Delete a single session by ID (or 'last')",
+        help="Delete a session, or the panel it belongs to, by ID (or 'last')",
         description=(
             "Delete a session by its ID, or the most recently active session "
             "with the literal 'last'. With --provider, 'last' is scoped to that "
             "provider. Shows a confirmation prompt in interactive terminals. "
             "Non-interactive invocations (piped stdin) are refused unless "
-            "--force is passed. Use --dry-run to preview without deleting."
+            "--force is passed. Use --dry-run to preview without deleting. "
+            "If the session belongs to a sesh-panel panel, the whole panel is "
+            "deleted: every member session, the saved answers and the work "
+            "folders. With --provider or --session-only, only the one session "
+            "is deleted and the rest of the panel stays."
         ),
+    )
+    p_delete.add_argument(
+        "--session-only",
+        action="store_true",
+        help="Delete just this session even if it belongs to a panel",
     )
     p_delete.add_argument(
         "session_id",
@@ -1999,7 +2143,10 @@ def main() -> None:
         "--provider",
         metavar="NAME",
         choices=PROVIDER_CHOICES,
-        help="Disambiguate if the same ID exists in multiple providers",
+        help=(
+            "Match only this provider's sessions, and delete only the one "
+            "session even if it belongs to a panel"
+        ),
     )
     p_delete.add_argument(
         "--force",
