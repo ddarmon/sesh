@@ -186,17 +186,65 @@ def _clear_leftovers(home: Path, ids: list[str]) -> None:
 # -- rollouts ----------------------------------------------------------------
 
 
+# Codex compresses rollouts that have been idle for a while in place:
+# ``X.jsonl`` becomes ``X.jsonl.zst``.
+
+
+def rollout_stem(rollout: Path) -> str:
+    """The file's name without ``.jsonl`` or ``.jsonl.zst``."""
+    return rollout.name.removesuffix(".zst").removesuffix(".jsonl")
+
+
+def current_copy(rollout: Path) -> Path:
+    """This rollout under the name it has now, if Codex has compressed or
+    expanded it since the path was recorded."""
+    if not rollout.exists():
+        if rollout.name.endswith(".jsonl.zst"):
+            other = rollout.with_suffix("")
+        elif rollout.suffix == ".jsonl":
+            other = rollout.with_name(rollout.name + ".zst")
+        else:
+            return rollout
+        if other.exists():
+            return other
+    return rollout
+
+
+def is_spare_copy(rollout: Path) -> bool:
+    """Whether this is a compressed rollout with the plain file beside it.
+
+    The plain one is the one to read. Codex appends only to that, and a backup
+    made before the compression can hold records Codex has since dropped.
+    """
+    return rollout.name.endswith(".jsonl.zst") and rollout.with_suffix("").exists()
+
+
+def every_rollout_file(sessions: Path) -> Iterator[Path]:
+    """All rollouts, plain and compressed, both files of a pair included."""
+    yield from sessions.rglob("*.jsonl")
+    yield from sessions.rglob("*.jsonl.zst")
+
+
+def rollout_files(sessions: Path) -> Iterator[Path]:
+    """All rollouts to read, each once."""
+    return (path for path in every_rollout_file(sessions) if not is_spare_copy(path))
+
+
 def segment_id(rollout: Path) -> str | None:
     """The second id in ``rollout-<time>-<session id>_<segment id>.jsonl``."""
-    _, _, segment = rollout.stem.rpartition("_")
-    return segment if segment != rollout.stem and segment else None
+    stem = rollout_stem(rollout)
+    _, _, segment = stem.rpartition("_")
+    return segment if segment != stem and segment else None
 
 
 def find_rollouts(sessions: Path, ids: Iterable[str]) -> dict[str, list[Path]]:
     """Every rollout file of these sessions, by the id in its name."""
     found: dict[str, list[Path]] = {sid: [] for sid in ids}
-    for path in sessions.rglob("rollout-*.jsonl"):
-        name = path.stem.rpartition("_")[0] or path.stem
+    for path in every_rollout_file(sessions):
+        stem = rollout_stem(path)
+        if not stem.startswith("rollout-"):
+            continue
+        name = stem.rpartition("_")[0] or stem
         for sid in found:
             if name.endswith(f"-{sid}"):
                 found[sid].append(path)

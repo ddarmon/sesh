@@ -14,6 +14,7 @@ from sesh.providers.agy import AgyProvider
 from sesh.providers.claude import ClaudeProvider, PROJECTS_DIR
 from sesh.providers.cline import ClineProvider, is_valid_session_id
 from sesh.providers.codex import CODEX_DIR, CodexProvider
+from sesh.providers.codex_store import every_rollout_file
 from sesh.providers.copilot import COPILOT_DIR, CopilotProvider, _parse_workspace_yaml
 from sesh.providers.cursor import (
     CURSOR_CHATS_DIR,
@@ -165,7 +166,7 @@ def _dry_run_codex(old_path: str) -> MoveReport:
         return MoveReport(provider=Provider.CODEX, success=True)
 
     files_modified = 0
-    for jsonl_file in CODEX_DIR.rglob("*.jsonl"):
+    for jsonl_file in every_rollout_file(CODEX_DIR):
         if _codex_file_needs_rewrite(jsonl_file, old_path):
             files_modified += 1
 

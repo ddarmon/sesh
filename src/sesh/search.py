@@ -15,6 +15,7 @@ from pathlib import Path
 from sesh.models import SYSTEM_PROMPT_LABEL, Provider, SearchResult, SessionMeta
 from sesh.providers.cline import resolve_data_dir as _cline_data_dir
 from sesh.providers.codex import _user_message_text as _codex_user_message_text
+from sesh.providers.codex_store import rollout_files, rollout_stem
 from sesh.providers.opencode import (
     _parse_revert,
     _part_is_active,
@@ -438,7 +439,7 @@ def _first_text_match(
     ``(record, matching text)`` for the first real hit, or None.
     """
     try:
-        with open(file_path, encoding="utf-8", errors="replace") as f:
+        with open_text(file_path) as f:
             for line_number, line in enumerate(f, start=1):
                 if line_number <= after_line or not matcher.matches(line):
                     continue
@@ -458,7 +459,7 @@ def _first_text_match(
 
 def _extract_codex_session_id(file_path: str) -> str:
     """Extract the session UUID from a Codex filename."""
-    stem = Path(file_path).stem
+    stem = rollout_stem(Path(file_path))
     matches = _UUID_RE.findall(stem)
     return matches[-1] if matches else stem
 
@@ -558,6 +559,52 @@ def _rg(rg: str, query: str, glob: str, paths: list[str], *options: str) -> list
         proc.returncode == 2 and lines and '"type":"summary"' in lines[-1]
     ):
         raise SearchError(proc.stderr.strip() or f"ripgrep exit {proc.returncode}")
+    return lines
+
+
+def _rg_compressed_rollouts(rg: str, query: str, codex_sessions: Path) -> list[str]:
+    """Hits in the rollouts Codex has compressed, as ripgrep's JSON lines.
+
+    ripgrep only says which files to look in, by counting. With ``-m 1`` it
+    stops reading early, the ``zstd`` process feeding it fails on the closed
+    pipe, and ripgrep (14.1.1) then drops the match it had found.
+    """
+    matcher = _Matcher(query)
+    files = [path for path in rollout_files(codex_sessions) if path.suffix == ".zst"]
+    if not files:
+        return []
+    if shutil.which("zstd"):
+        cmd = [
+            rg, "--search-zip", "--count", "--null", "--text", "--no-messages", "-i",
+            *(("-F",) if matcher.literal else ()),
+            "--glob", "*.jsonl.zst", "-e", query, "--", str(codex_sessions),
+        ]
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=_RG_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            raise SearchError(
+                f"ripgrep took longer than {_RG_TIMEOUT_SECONDS} seconds"
+            ) from None
+        except (OSError, ValueError) as exc:
+            raise SearchError(f"could not run ripgrep: {exc}") from None
+        # Exit status 2 is a damaged file here: the search of the plain files,
+        # which comes first, has already rejected a bad query.
+        if proc.returncode not in (0, 1, 2):
+            raise SearchError(f"ripgrep exit {proc.returncode}")
+        counted = {line.partition("\0")[0] for line in proc.stdout.splitlines()}
+        files = [path for path in files if str(path) in counted]
+    elif not matcher.verified:
+        return []
+    # Without the zstd command ripgrep would search the compressed bytes and
+    # find nothing, so every file is read here instead, which is slower.
+    lines = []
+    for path in files:
+        if found := _first_text_match(str(path), matcher):
+            lines.append(json.dumps({"type": "match", "data": {
+                "path": {"text": str(path)}, "lines": {"text": json.dumps(found[0])},
+            }}))
     return lines
 
 
@@ -1306,8 +1353,7 @@ def _search_opencode_db_v2(
 def _find_codex_root_rollout(sessions_dir: Path, root_id: str) -> str | None:
     """Find a root rollout by first-line id without scanning transcript bodies."""
     try:
-        files = sessions_dir.rglob("*.jsonl")
-        for file_path in files:
+        for file_path in rollout_files(sessions_dir):
             payload = _read_codex_session_header(file_path)
             if (
                 payload.get("id") == root_id
@@ -1377,6 +1423,7 @@ def _search_one_host(
 
     if search_paths:
         lines = _rg(rg, query, "*.jsonl", search_paths)
+        lines += _rg_compressed_rollouts(rg, query, roots.codex_sessions)
 
         for line in lines:
             try:

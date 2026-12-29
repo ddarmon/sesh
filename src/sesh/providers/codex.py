@@ -23,9 +23,13 @@ from sesh.read_errors import note
 from sesh.textio import dump_line, open_exact, open_text, replace_file, skips_damaged_file
 from sesh.providers.codex_store import (
     CodexStoreError,
+    current_copy,
     delete_session_data,
+    every_rollout_file,
     find_rollouts,
     recover_rollouts,
+    rollout_files,
+    rollout_stem,
 )
 
 CODEX_DIR = Path.home() / ".codex" / "sessions"
@@ -384,6 +388,7 @@ class CodexProvider(SessionProvider):
         self, file_path: Path, *, child_agent_path: str | None = None
     ) -> tuple[list[Message], int | None]:
         """Parse one rollout, optionally suppressing a child's forked history."""
+        file_path = current_copy(file_path)
         if not file_path.is_file():
             return [], None
 
@@ -655,7 +660,8 @@ class CodexProvider(SessionProvider):
 
         files_modified = 0
         try:
-            for jsonl_file in codex_dir.rglob("*.jsonl"):
+            # A list: a rewrite replaces files in the folders being walked.
+            for jsonl_file in list(every_rollout_file(codex_dir)):
                 if _rewrite_codex_jsonl(jsonl_file, old_path, new_path):
                     files_modified += 1
         except OSError as exc:
@@ -693,7 +699,7 @@ class CodexProvider(SessionProvider):
             return self._index
 
         roots: list[Path] = []
-        for jsonl_file in codex_dir.rglob("*.jsonl"):
+        for jsonl_file in rollout_files(codex_dir):
             header = self._read_session_header(jsonl_file)
             if header and self._is_subagent_header(header):
                 root_id = header.get("session_id") or header.get("parent_thread_id")
@@ -808,7 +814,7 @@ class CodexProvider(SessionProvider):
                 # New format: first line has type=session_meta
                 if first_entry.get("type") == "session_meta":
                     payload = first_entry.get("payload", {})
-                    session_id = payload.get("id", file_path.stem)
+                    session_id = payload.get("id", rollout_stem(file_path))
                     cwd = payload.get("cwd", "")
                     # Current Codex files put the provider (for example,
                     # "openai") here and the actual model in turn_context.
@@ -877,7 +883,7 @@ class CodexProvider(SessionProvider):
                 # Legacy format: no session_meta, extract cwd from environment_context XML
                 else:
                     cwd = ""
-                    session_id = file_path.stem
+                    session_id = rollout_stem(file_path)
                     first_ts = first_entry.get("timestamp")
                     last_ts = first_ts
                     first_user_msg = None
