@@ -598,7 +598,7 @@ def _rg_compressed_rollouts(rg: str, query: str, codex_sessions: Path) -> list[s
     elif not matcher.verified:
         return []
     # Without the zstd command ripgrep would search the compressed bytes and
-    # find nothing, so every file is read here instead, which is slower.
+    # find nothing, so every file is read here instead, which is usually slower.
     lines = []
     for path in files:
         if found := _first_text_match(str(path), matcher):

@@ -189,14 +189,14 @@ def _clear_leftovers(home: Path, ids: list[str]) -> None:
 # Codex can compress rollouts in place, ``X.jsonl`` to ``X.jsonl.zst``. Whether it
 # does depends on the settings and clients in use. As of 0.180.0 (December 2026):
 #
-# - A pass covers ``sessions/`` and ``archived_sessions/``, and a new one starts
-#   at most every 6 hours. It takes only rollouts that have gone 7 days without
+# - A pass covers ``sessions/`` and ``archived_sessions/``, and none starts
+#   within 6 hours of the start of one that finished. It takes only rollouts that have gone 7 days without
 #   a change, and skips one whose header it cannot read or whose thread is in use.
 # - It runs when Codex starts if ``features.local_thread_store_compression`` is
 #   on (it is off by default), or when a client calls ``rollout/compress``. The
 #   desktop app does that on connecting, unless the setting is false or the
 #   app's own default for it is off. The CLI never makes that call, but it
-#   shares ``sessions/`` with the app, so its rollouts get compressed too.
+#   shares ``sessions/`` with the app, so its rollouts can be compressed too.
 # - Appending to a compressed rollout first turns it back into ``X.jsonl``.
 #
 # https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/rollout/src/compression.rs#L387-L388
