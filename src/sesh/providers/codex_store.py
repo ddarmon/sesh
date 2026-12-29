@@ -186,17 +186,79 @@ def _clear_leftovers(home: Path, ids: list[str]) -> None:
 # -- rollouts ----------------------------------------------------------------
 
 
+# Codex can compress rollouts in place, ``X.jsonl`` to ``X.jsonl.zst``. Whether it
+# does depends on the settings and clients in use. As of 0.180.0 (December 2026):
+#
+# - A pass covers ``sessions/`` and ``archived_sessions/``, and none starts
+#   within 6 hours of the start of one that finished. It takes only rollouts that have gone 7 days without
+#   a change, and skips one whose header it cannot read or whose thread is in use.
+# - It runs when Codex starts if ``features.local_thread_store_compression`` is
+#   on (it is off by default), or when a client calls ``rollout/compress``. The
+#   desktop app does that on connecting, unless the setting is false or the
+#   app's own default for it is off. The CLI never makes that call, but it
+#   shares ``sessions/`` with the app, so its rollouts can be compressed too.
+# - Appending to a compressed rollout first turns it back into ``X.jsonl``.
+#
+# https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/rollout/src/compression.rs#L387-L388
+# https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/README.md#local-rollout-compression
+# (The desktop app's part is read from its bundle, 26.1218.51550.)
+
+
+def rollout_stem(rollout: Path) -> str:
+    """The file's name without ``.jsonl`` or ``.jsonl.zst``."""
+    return rollout.name.removesuffix(".zst").removesuffix(".jsonl")
+
+
+def current_copy(rollout: Path) -> Path:
+    """This rollout under the name it has now, if Codex has compressed or
+    expanded it since the path was recorded."""
+    if not rollout.exists():
+        if rollout.name.endswith(".jsonl.zst"):
+            other = rollout.with_suffix("")
+        elif rollout.suffix == ".jsonl":
+            other = rollout.with_name(rollout.name + ".zst")
+        else:
+            return rollout
+        if other.exists():
+            return other
+    return rollout
+
+
+def is_spare_copy(rollout: Path) -> bool:
+    """Whether this is a compressed rollout with the plain file beside it.
+
+    The plain one is the one to read. Codex appends only to that, and a backup
+    made before the compression can hold records Codex has since dropped.
+    """
+    return rollout.name.endswith(".jsonl.zst") and rollout.with_suffix("").exists()
+
+
+def every_rollout_file(sessions: Path) -> Iterator[Path]:
+    """All rollouts, plain and compressed, both files of a pair included."""
+    yield from sessions.rglob("*.jsonl")
+    yield from sessions.rglob("*.jsonl.zst")
+
+
+def rollout_files(sessions: Path) -> Iterator[Path]:
+    """All rollouts to read, each once."""
+    return (path for path in every_rollout_file(sessions) if not is_spare_copy(path))
+
+
 def segment_id(rollout: Path) -> str | None:
     """The second id in ``rollout-<time>-<session id>_<segment id>.jsonl``."""
-    _, _, segment = rollout.stem.rpartition("_")
-    return segment if segment != rollout.stem and segment else None
+    stem = rollout_stem(rollout)
+    _, _, segment = stem.rpartition("_")
+    return segment if segment != stem and segment else None
 
 
 def find_rollouts(sessions: Path, ids: Iterable[str]) -> dict[str, list[Path]]:
     """Every rollout file of these sessions, by the id in its name."""
     found: dict[str, list[Path]] = {sid: [] for sid in ids}
-    for path in sessions.rglob("rollout-*.jsonl"):
-        name = path.stem.rpartition("_")[0] or path.stem
+    for path in every_rollout_file(sessions):
+        stem = rollout_stem(path)
+        if not stem.startswith("rollout-"):
+            continue
+        name = stem.rpartition("_")[0] or stem
         for sid in found:
             if name.endswith(f"-{sid}"):
                 found[sid].append(path)

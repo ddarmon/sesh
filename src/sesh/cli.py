@@ -1552,6 +1552,8 @@ def _cmd_export_batch(args: argparse.Namespace) -> None:
 
     # One provider object per host for the whole run. Some scan every file of
     # the provider before the first load, which must not repeat per session.
+    from sesh.providers.codex_store import current_copy
+
     providers: dict = {}
     agg_root = _aggregation_root(args)
     with_agents = not (getattr(args, "no_agents", False) or getattr(args, "summary", False))
@@ -1562,7 +1564,7 @@ def _cmd_export_batch(args: argparse.Namespace) -> None:
 
     def load(row) -> dict:
         session = _dict_to_session(row)
-        if row.get("source_path") and not os.path.exists(row["source_path"]):
+        if row.get("source_path") and not current_copy(Path(row["source_path"])).exists():
             raise FileNotFoundError("transcript no longer exists")
         key = (session.host, session.provider)
         if key not in providers:

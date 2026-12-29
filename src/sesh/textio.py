@@ -2,10 +2,13 @@
 
 One such byte (a crash mid-write, a bad disk block) must cost at most its own
 line, not the file or, through an uncaught error, every session of a provider.
+
+A path ending in ``.zst`` is decompressed and compressed on the way.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -20,22 +23,74 @@ _NOT_FROM_BYTES = re.compile("[\ud800-\udc7f\udd00-\udfff]")
 _FROM_BYTES = re.compile("[\udc80-\udcff]")
 
 
+def _zstd():
+    try:
+        from compression import zstd  # Python 3.14+
+    except ImportError:
+        from backports import zstd
+    return zstd
+
+
+class _ZstdReader(io.RawIOBase):
+    """Decompressed bytes of a file. Damage raises OSError, which is what
+    callers already handle for a file they cannot read."""
+
+    def __init__(self, path: str | Path) -> None:
+        self._error = _zstd().ZstdError
+        self._file = _zstd().ZstdFile(path)
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        try:
+            return self._file.readinto(buffer)
+        except (self._error, EOFError) as exc:
+            raise OSError(f"damaged zstd file: {exc}") from exc
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        return self._file.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._file.tell()
+
+    def close(self) -> None:
+        if not self.closed:
+            self._file.close()
+        super().close()
+
+
+def _open(path: str | Path, errors: str, newline: str | None = None) -> IO[str]:
+    if Path(path).suffix != ".zst":
+        return open(path, encoding="utf-8", errors=errors, newline=newline)
+    return io.TextIOWrapper(
+        io.BufferedReader(_ZstdReader(path)), encoding="utf-8", errors=errors, newline=newline
+    )
+
+
 def open_text(path: str | Path) -> IO[str]:
     """Open a file to show or index it. Never write back what this returns."""
-    return open(path, encoding="utf-8", errors="replace")
+    return _open(path, "replace")
 
 
 def open_exact(path: str | Path) -> IO[str]:
     """Open a file that is about to be rewritten, keeping every byte."""
-    return open(path, encoding="utf-8", errors="surrogateescape", newline="")
+    return _open(path, "surrogateescape", newline="")
 
 
 def replace_file(path: Path, lines: list[str], suffix: str) -> None:
     """Atomically write back lines that came from :func:`open_exact`."""
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=suffix)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-            f.writelines(lines)
+        with os.fdopen(fd, "wb") as raw:
+            packed = _zstd().ZstdFile(raw, "w") if path.suffix == ".zst" else raw
+            with io.TextIOWrapper(
+                packed, encoding="utf-8", errors="surrogateescape", newline=""
+            ) as f:
+                f.writelines(lines)
         os.replace(tmp, str(path))
     except BaseException:
         os.unlink(tmp)

@@ -140,7 +140,7 @@ The app has three layers:
 | Provider | Path                               | Format     |
 | -------- | ---------------------------------- | ---------- |
 | Claude   | `~/.claude/projects/{encoded}/`    | JSONL      |
-| Codex    | `~/.codex/sessions/YYYY/MM/DD/`    | JSONL      |
+| Codex    | `~/.codex/sessions/YYYY/MM/DD/`    | JSONL, `.jsonl.zst` |
 | Cursor   | `~/.cursor/chats/{md5}/*/store.db` | SQLite     |
 | Copilot  | `~/.copilot/session-state/{uuid}/` | YAML+JSONL |
 | pi       | `~/.pi/agent/sessions/{encoded}/`  | JSONL      |
@@ -313,6 +313,16 @@ are honored; empty/relative values fall back to defaults):
     `~/.cache/sesh/` or `$XDG_CACHE_HOME/sesh/`
 -   config files (`preferences.json`, `bookmarks.json`):
     `~/.config/sesh/` or `$XDG_CONFIG_HOME/sesh/`
+
+Codex can compress rollouts in place (`X.jsonl` becomes `X.jsonl.zst`) once they
+have gone 7 days without a change; `codex_store.py` says what triggers it, with
+sources. `textio` opens and rewrites
+`.zst` paths transparently, so list rollouts with
+`codex_store.rollout_files` (each once; the plain file wins when a backup holds
+both) or `every_rollout_file` (delete and move), never with a `*.jsonl` glob.
+Search asks `rg --search-zip --count` which of them match (this needs the `zstd`
+command) and reads those in Python; without `zstd` it reads them all. Do not use
+`-m 1` with `--search-zip`: ripgrep 14.1.1 loses matches when it stops early.
 
 ## Adding a provider
 
