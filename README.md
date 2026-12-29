@@ -563,7 +563,7 @@ last user message.
 ### Codex
 
 Reads `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, and the `*.jsonl.zst` files
-Codex turns idle sessions into. Searching those is fastest with the `zstd`
+Codex can turn idle sessions into. Searching those is fastest with the `zstd`
 command installed. Supports two formats:
 
 -   **New format**: First line has `type: "session_meta"` with `cwd` in

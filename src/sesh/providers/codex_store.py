@@ -186,12 +186,12 @@ def _clear_leftovers(home: Path, ids: list[str]) -> None:
 # -- rollouts ----------------------------------------------------------------
 
 
-# Codex compresses rollouts in place, ``X.jsonl`` to ``X.jsonl.zst``, once they
-# have gone 7 days without a change. As of 0.180.0 (December 2026):
+# Codex can compress rollouts in place, ``X.jsonl`` to ``X.jsonl.zst``. Whether it
+# does depends on the settings and clients in use. As of 0.180.0 (December 2026):
 #
 # - A pass covers ``sessions/`` and ``archived_sessions/``, and a new one starts
-#   at most every 6 hours. It skips a rollout whose header it cannot read or
-#   whose thread is in use.
+#   at most every 6 hours. It takes only rollouts that have gone 7 days without
+#   a change, and skips one whose header it cannot read or whose thread is in use.
 # - It runs when Codex starts if ``features.local_thread_store_compression`` is
 #   on (it is off by default), or when a client calls ``rollout/compress``. The
 #   desktop app does that on connecting, unless the setting is false or the

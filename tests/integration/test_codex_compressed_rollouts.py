@@ -1,4 +1,4 @@
-"""Codex compresses idle rollouts in place: X.jsonl becomes X.jsonl.zst."""
+"""Codex can compress idle rollouts in place: X.jsonl becomes X.jsonl.zst."""
 
 from __future__ import annotations
 

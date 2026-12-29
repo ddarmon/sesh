@@ -8,7 +8,7 @@ authors = [{ name = "David Darmon" }]
 requires-python = ">=3.10"
 dependencies = [
     "textual>=0.89.0",
-    # Codex compresses old rollouts. This is the 3.14 standard library module.
+    # Codex can compress old rollouts. This is the 3.14 standard library module.
     "backports.zstd>=1.0; python_version < '3.14'",
 ]
 
