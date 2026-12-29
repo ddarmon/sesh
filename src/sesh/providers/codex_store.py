@@ -195,7 +195,8 @@ def _clear_leftovers(home: Path, ids: list[str]) -> None:
 # - It runs when Codex starts if ``features.local_thread_store_compression`` is
 #   on (it is off by default), or when a client calls ``rollout/compress``. The
 #   desktop app does that on connecting, unless the setting is false or the
-#   app's own default for it is off.
+#   app's own default for it is off. The CLI never makes that call, but it
+#   shares ``sessions/`` with the app, so its rollouts get compressed too.
 # - Appending to a compressed rollout first turns it back into ``X.jsonl``.
 #
 # https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/rollout/src/compression.rs#L387-L388
