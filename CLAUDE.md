@@ -314,8 +314,8 @@ are honored; empty/relative values fall back to defaults):
 -   config files (`preferences.json`, `bookmarks.json`):
     `~/.config/sesh/` or `$XDG_CONFIG_HOME/sesh/`
 
-Codex compresses idle rollouts in place (`X.jsonl` becomes `X.jsonl.zst`; seen
-with 0.180.0, whose desktop app starts the worker). `textio` opens and rewrites
+Codex compresses rollouts in place (`X.jsonl` becomes `X.jsonl.zst`) after 7
+days without a change; `codex_store.py` says when, with sources. `textio` opens and rewrites
 `.zst` paths transparently, so list rollouts with
 `codex_store.rollout_files` (each once; the plain file wins when a backup holds
 both) or `every_rollout_file` (delete and move), never with a `*.jsonl` glob.
